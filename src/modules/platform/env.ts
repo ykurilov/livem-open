@@ -1,3 +1,5 @@
+import { proxyRouteFromEnv } from "./proxy-failover";
+
 // Чтение переменных окружения с понятной ошибкой
 
 export function requireEnv(name: string, env: Record<string, string | undefined> = process.env): string {
@@ -11,11 +13,26 @@ export function optionalEnv(name: string, env: Record<string, string | undefined
   return value && value.trim() !== "" ? value : undefined;
 }
 
-/** Адрес Bot API и пропуск прокси. Пропуск уходит только вместе с прокси-маршрутом, напрямую в Telegram — никогда. */
-export function telegramApiFromEnv(env: Record<string, string | undefined> = process.env): {
-  apiBaseUrl?: string;
-  proxyToken?: string;
-} {
+/**
+ * Отправка человеку (`sendMessage`, `sendPhoto`, `forwardMessage`…) могла дойти до Telegram и при обрыве — её через
+ * запасной прокси не повторяем. Остальное (проверки бота, вебхук, файлы) повторять безвредно.
+ */
+/** Срок одной попытки к Bot API через прокси — как общий срок адаптера Telegram, но у каждой попытки свой. */
+export const TELEGRAM_ATTEMPT_TIMEOUT_MS = 15_000;
+
+const telegramReplaySafe = (url: string) => !/\/bot[^/]+\/(send|forward|copy)\w*$/i.test(new URL(url).pathname);
+
+/**
+ * Адрес Bot API, пропуск прокси и `fetch`. Пропуск уходит только вместе с прокси-маршрутом, напрямую в Telegram — никогда.
+ * С запасным прокси (`TELEGRAM_API_FALLBACK_BASE_URL`) `fetch` сам уходит на него, когда основной не отвечает.
+ */
+export function telegramApiFromEnv(
+  env: Record<string, string | undefined> = process.env,
+  baseFetch?: typeof fetch,
+): { apiBaseUrl?: string; proxyToken?: string; fetch?: typeof fetch } {
   const apiBaseUrl = optionalEnv("TELEGRAM_API_BASE_URL", env);
-  return apiBaseUrl ? { apiBaseUrl, proxyToken: optionalEnv("PROXY_TOKEN", env) } : {};
+  if (!apiBaseUrl) return baseFetch ? { fetch: baseFetch } : {};
+  const route = proxyRouteFromEnv(env, "TELEGRAM_API_BASE_URL");
+  const fetch = route ? route.fetchVia(baseFetch, { isReplaySafe: telegramReplaySafe, attemptTimeoutMs: TELEGRAM_ATTEMPT_TIMEOUT_MS }) : baseFetch;
+  return { apiBaseUrl, proxyToken: optionalEnv("PROXY_TOKEN", env), ...(fetch && { fetch }) };
 }

@@ -1,5 +1,6 @@
 import { MockLanguageModelV4 } from "ai/test";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { resetProxyRoutes } from "./proxy-failover";
 import {
   AGENT_TIME_ZONE,
   DEFAULT_MODEL_CHOICE,
@@ -68,6 +69,84 @@ describe("каталог моделей приложения", () => {
 
   it("TOGETHER_BASE_URL без PROXY_TOKEN — ошибка настройки, а не тихий запрос без токена", () => {
     expect(() => createAppCatalog({ TOGETHER_BASE_URL: "https://proxy.example.test/together/v1" })).toThrow(/PROXY_TOKEN/);
+  });
+
+  describe("запасной прокси (<ПРОВАЙДЕР>_FALLBACK_BASE_URL)", () => {
+    const env = {
+      TOGETHER_BASE_URL: "https://fr.proxy.test/together/v1",
+      TOGETHER_FALLBACK_BASE_URL: "https://ams.proxy.test/together/v1",
+      OPENROUTER_BASE_URL: "https://fr.proxy.test/openrouter/api/v1",
+      OPENROUTER_FALLBACK_BASE_URL: "https://ams.proxy.test/openrouter/api/v1",
+      PROXY_TOKEN: "secret-proxy-token",
+    };
+    afterEach(() => {
+      resetProxyRoutes();
+      vi.restoreAllMocks();
+    });
+
+    function network(primary: () => Response | Error) {
+      const calls: Array<{ url: string; token: string | null }> = [];
+      const fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        calls.push({ url, token: new Headers(init?.headers).get("x-proxy-token") });
+        const answer = url.startsWith("https://fr.") ? primary() : new Response(JSON.stringify({ error: { message: "stop" } }), { status: 400 });
+        if (answer instanceof Error) throw answer;
+        return answer;
+      }) as typeof globalThis.fetch;
+      return { calls, fetch };
+    }
+    const refused = () => new TypeError("fetch failed", { cause: Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" }) });
+
+    for (const providerId of ["together", "openrouter"]) {
+      it(`${providerId}: основной прокси не отвечает — запрос к модели идёт через запасной с тем же пропуском`, async () => {
+        vi.spyOn(console, "warn").mockImplementation(() => {});
+        const { calls, fetch } = network(refused);
+        await callProvider(createAppCatalog(env), providerId, fetch);
+        expect(calls).toHaveLength(2);
+        expect(calls[0]!.url.startsWith("https://fr.proxy.test/")).toBe(true);
+        expect(calls[1]!.url).toBe(calls[0]!.url.replace("https://fr.", "https://ams."));
+        expect(calls[1]!.token).toBe("secret-proxy-token");
+      });
+    }
+
+    it("ошибка самой модели (400) — без запасного", async () => {
+      const { calls, fetch } = network(() => new Response(JSON.stringify({ error: { message: "bad request" } }), { status: 400 }));
+      await callProvider(createAppCatalog(env), "together", fetch);
+      expect(calls).toHaveLength(1);
+    });
+
+    it("прямой вызов модели без своего fetch (напоминания, переписка ответа) тоже через запасной", async () => {
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      const { calls, fetch } = network(refused);
+      vi.stubGlobal("fetch", fetch);
+      try {
+        const catalog = createAppCatalog(env);
+        const provider = catalog.providers.find((candidate) => candidate.id === "together")!;
+        const model = catalog.models.find((candidate) => candidate.id === DEFAULT_MODEL_CHOICE.modelId)!;
+        const language = provider.createLanguageModel(model.providerModelIds.together!, "together-key") as unknown as CallableModel;
+        await language.doGenerate({ prompt: [{ role: "user", content: [{ type: "text", text: "привет" }] }] }).catch(() => undefined);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+      expect(calls.map((call) => new URL(call.url).host)).toEqual(["fr.proxy.test", "ams.proxy.test"]);
+    });
+
+    it("сверка расхода OpenRouter тоже через запасной", async () => {
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      const { calls, fetch } = network(refused);
+      const provider = createAppCatalog(env).providers.find((candidate) => candidate.id === "openrouter")!;
+      await provider.generationUsage!.lookup({ generationId: "gen-1", apiKey: "k", fetch }).catch(() => undefined);
+      expect(calls.map((call) => call.url)).toEqual([
+        "https://fr.proxy.test/openrouter/api/v1/generation?id=gen-1",
+        "https://ams.proxy.test/openrouter/api/v1/generation?id=gen-1",
+      ]);
+    });
+
+    it("без запасного адреса — как раньше: одна попытка через основной", async () => {
+      const { calls, fetch } = network(refused);
+      await callProvider(createAppCatalog({ TOGETHER_BASE_URL: env.TOGETHER_BASE_URL, PROXY_TOKEN: "secret-proxy-token" }), "together", fetch);
+      expect(calls.map((call) => new URL(call.url).host)).toEqual(["fr.proxy.test"]);
+    });
   });
 
   it("тестовый провайдер отдаёт подставленную модель", async () => {

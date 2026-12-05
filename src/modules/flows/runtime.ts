@@ -13,6 +13,7 @@ import { isPreviewOwner } from "../platform/cabinet-owner";
 import type { Clock } from "../platform/clock";
 import type { Database } from "../platform/db";
 import { AGENT_TIME_ZONE, DEFAULT_MODEL_CHOICE } from "../platform/models-catalog";
+import { proxyRouteFromEnv } from "../platform/proxy-failover";
 import { firstAppConfirmations } from "./first-app-confirmations";
 import { leadMagnetClientCard } from "./client-card";
 import { leadMagnetFlowEvents } from "./events";
@@ -60,16 +61,26 @@ export interface LeadMagnetFlowOptions {
   logError?: (message: string) => void;
 }
 
-/** Судья через французский прокси, как и остальные запросы к OpenRouter с московского сервера (`createAppCatalog`). */
-function judgeOpenRouter(env: Record<string, string | undefined>) {
+/**
+ * Судья через французский прокси, как и остальные запросы к OpenRouter с московского сервера (`createAppCatalog`).
+ * С запасным прокси адрес читается при каждом вопросе судьи: судья идёт туда же, куда сейчас ходят модели OpenRouter.
+ * Свой `fetch` судье SDK пока не принимает, поэтому сбой самого судьи маршрут не переключает.
+ */
+function judgeOpenRouter(env: Record<string, string | undefined>): { apiKey?: string; baseUrl?: string; headers?: Record<string, string> } {
   const baseUrl = env.OPENROUTER_BASE_URL?.trim();
   const proxyToken = env.PROXY_TOKEN?.trim();
-  return {
+  const settings = {
     ...(env.OPENROUTER_API_KEY && { apiKey: env.OPENROUTER_API_KEY }),
     ...(baseUrl && { baseUrl }),
     ...(baseUrl && proxyToken && { headers: { "X-Proxy-Token": proxyToken } }),
   };
+  const route = proxyRouteFromEnv(env, "OPENROUTER_BASE_URL");
+  if (!route) return settings;
+  return Object.defineProperty(settings, "baseUrl", { get: () => route.currentBase(), enumerable: true });
 }
+
+/** `fetch` судьи с запасным прокси OpenRouter — там, где SDK его принимает (`judgeExchange`); нет запасного — `undefined`. */
+export const leadMagnetJudgeFetch = (env: Record<string, string | undefined>) => proxyRouteFromEnv(env, "OPENROUTER_BASE_URL")?.fetchVia();
 
 /** Судья сценариев лидмагнитов: decision-1, при сбое — запасная модель каталога. */
 export const leadMagnetJudgeSettings = (env: Record<string, string | undefined>, fallback: ModelChoice = DEFAULT_MODEL_CHOICE) => ({

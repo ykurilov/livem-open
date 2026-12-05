@@ -24,7 +24,7 @@ export function createChannelAdapters(
   }
   return {
     web,
-    telegram: createTelegramAdapter({ ...telegramApiFromEnv(env), fetch: options.fetch }),
+    telegram: createTelegramAdapter(telegramApiFromEnv(env, options.fetch)),
     vk: createVkAdapter({ fetch: options.fetch }),
     max: createMaxAdapter({ fetch: options.fetch }),
   };

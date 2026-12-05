@@ -1,0 +1,340 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { createProxyRoute, proxyRouteFromEnv, resetProxyRoutes } from "./proxy-failover";
+
+const PRIMARY = "https://fr.proxy.test/telegram";
+const FALLBACK = "https://ams.proxy.test/telegram";
+
+/** Ошибка `fetch` Node так, как её отдаёт undici: `TypeError("fetch failed")` с причиной и кодом. */
+function networkError(code: string, message = code): TypeError {
+  return new TypeError("fetch failed", { cause: Object.assign(new Error(message), { code }) });
+}
+
+type Answer = Response | Error;
+
+/** Подменённая сеть: по началу адреса — ответ или ошибка; записывает каждый запрос. */
+function network(answers: Record<string, () => Answer>) {
+  const calls: string[] = [];
+  const fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    calls.push(url);
+    const host = Object.keys(answers).find((prefix) => url.startsWith(prefix));
+    const answer = host ? answers[host]!() : new Response("{}", { status: 200 });
+    if (answer instanceof Error) throw answer;
+    return answer;
+  }) as typeof globalThis.fetch;
+  return { calls, fetch };
+}
+
+const ok = () => new Response(JSON.stringify({ ok: true, result: true }), { status: 200, headers: { "content-type": "application/json" } });
+
+function clock(start = 1_000_000) {
+  let now = start;
+  return { now: () => now, advance: (ms: number) => void (now += ms) };
+}
+
+function route(options: Partial<Parameters<typeof createProxyRoute>[0]> = {}) {
+  const logs: string[] = [];
+  const time = clock();
+  const made = createProxyRoute({ name: "Telegram", primary: PRIMARY, fallback: FALLBACK, now: time.now, log: (line) => logs.push(line), ...options });
+  return { route: made, logs, time };
+}
+
+afterEach(() => resetProxyRoutes());
+
+describe("маршрут через прокси с запасным адресом", () => {
+  it("основной не отвечает (отказ соединения) — тот же запрос уходит через запасной, в журнал одна строка", async () => {
+    const { route: proxy, logs } = route();
+    const net = network({ [PRIMARY]: () => networkError("ECONNREFUSED"), [FALLBACK]: ok });
+    const response = await proxy.fetchVia(net.fetch)(`${PRIMARY}/bot1:abc/getMe`, { method: "POST" });
+    expect(response.status).toBe(200);
+    expect(net.calls).toEqual([`${PRIMARY}/bot1:abc/getMe`, `${FALLBACK}/bot1:abc/getMe`]);
+    expect(logs).toHaveLength(1);
+    expect(logs[0]).toContain("Telegram");
+    expect(logs[0]).toContain("fr.proxy.test");
+    expect(logs[0]).toContain("ams.proxy.test");
+  });
+
+  it("срок соединения с основным вышел — через запасной", async () => {
+    const { route: proxy } = route();
+    const net = network({ [PRIMARY]: () => networkError("UND_ERR_CONNECT_TIMEOUT"), [FALLBACK]: ok });
+    expect((await proxy.fetchVia(net.fetch)(`${PRIMARY}/x`)).status).toBe(200);
+    expect(net.calls).toHaveLength(2);
+  });
+
+  it("основной прокси ответил 502/503/504 — повторяемый запрос уходит через запасной", async () => {
+    for (const status of [502, 503, 504]) {
+      const { route: proxy } = route();
+      const net = network({ [PRIMARY]: () => new Response("<html>Bad Gateway</html>", { status }), [FALLBACK]: ok });
+      expect((await proxy.fetchVia(net.fetch)(`${PRIMARY}/bot1:abc/getMe`)).status).toBe(200);
+      expect(net.calls).toEqual([`${PRIMARY}/bot1:abc/getMe`, `${FALLBACK}/bot1:abc/getMe`]);
+    }
+  });
+
+  it("ошибка самого API (4xx, 500, 429) — ответ как есть, без запасного", async () => {
+    for (const status of [400, 401, 403, 404, 409, 429, 500]) {
+      const { route: proxy, logs } = route();
+      const net = network({ [PRIMARY]: () => new Response(JSON.stringify({ ok: false }), { status }) });
+      const response = await proxy.fetchVia(net.fetch)(`${PRIMARY}/bot1:abc/sendMessage`, { method: "POST", body: "{}" });
+      expect(response.status).toBe(status);
+      expect(net.calls).toEqual([`${PRIMARY}/bot1:abc/sendMessage`]);
+      expect(logs).toEqual([]);
+    }
+  });
+
+  it("после перехода следующие запросы идут сразу через запасной, мёртвый основной не трогаем", async () => {
+    const { route: proxy, logs } = route();
+    const net = network({ [PRIMARY]: () => networkError("ECONNREFUSED"), [FALLBACK]: ok });
+    const send = proxy.fetchVia(net.fetch);
+    await send(`${PRIMARY}/a`);
+    await send(`${PRIMARY}/b`);
+    await send(`${PRIMARY}/c`);
+    expect(net.calls).toEqual([`${PRIMARY}/a`, `${FALLBACK}/a`, `${FALLBACK}/b`, `${FALLBACK}/c`]);
+    expect(logs).toHaveLength(1);
+    expect(proxy.currentBase()).toBe(FALLBACK);
+  });
+
+  it("через время снова пробует основной; ожил — возвращается на него и пишет об этом", async () => {
+    const { route: proxy, logs, time } = route({ cooldownMs: 60_000 });
+    let primaryDown = true;
+    const net = network({ [PRIMARY]: () => (primaryDown ? networkError("ECONNREFUSED") : ok()), [FALLBACK]: ok });
+    const send = proxy.fetchVia(net.fetch);
+    await send(`${PRIMARY}/a`);
+    time.advance(30_000);
+    await send(`${PRIMARY}/b`);
+    expect(net.calls.at(-1)).toBe(`${FALLBACK}/b`);
+    primaryDown = false;
+    time.advance(31_000);
+    await send(`${PRIMARY}/c`);
+    expect(net.calls.at(-1)).toBe(`${PRIMARY}/c`);
+    expect(proxy.currentBase()).toBe(PRIMARY);
+    expect(logs).toHaveLength(2);
+  });
+
+  it("отправку человеку при обрыве посреди запроса не повторяет: ошибка наружу, следующий запрос — через запасной", async () => {
+    const { route: proxy } = route();
+    const net = network({ [PRIMARY]: () => networkError("ECONNRESET", "read ECONNRESET"), [FALLBACK]: ok });
+    const send = proxy.fetchVia(net.fetch, { isReplaySafe: (url) => !/\/send\w*$/.test(url) });
+    await expect(send(`${PRIMARY}/bot1:abc/sendMessage`, { method: "POST", body: "{}" })).rejects.toThrow("fetch failed");
+    expect(net.calls).toEqual([`${PRIMARY}/bot1:abc/sendMessage`]);
+    await send(`${PRIMARY}/bot1:abc/sendMessage`, { method: "POST", body: "{}" });
+    expect(net.calls).toEqual([`${PRIMARY}/bot1:abc/sendMessage`, `${FALLBACK}/bot1:abc/sendMessage`]);
+  });
+
+  it("отправку человеку при 502/504 от прокси не повторяет: ответ наружу, основной помечен", async () => {
+    const { route: proxy } = route();
+    const net = network({ [PRIMARY]: () => new Response("Bad Gateway", { status: 504 }), [FALLBACK]: ok });
+    const send = proxy.fetchVia(net.fetch, { isReplaySafe: (url) => !/\/send\w*$/.test(url) });
+    expect((await send(`${PRIMARY}/bot1:abc/sendMessage`, { method: "POST", body: "{}" })).status).toBe(504);
+    expect(net.calls).toEqual([`${PRIMARY}/bot1:abc/sendMessage`]);
+    expect(proxy.currentBase()).toBe(FALLBACK);
+  });
+
+  it("отправку человеку повторяет через запасной, если до основного не дошло даже соединение", async () => {
+    const { route: proxy } = route();
+    const net = network({ [PRIMARY]: () => networkError("ECONNREFUSED"), [FALLBACK]: ok });
+    const send = proxy.fetchVia(net.fetch, { isReplaySafe: () => false });
+    expect((await send(`${PRIMARY}/bot1:abc/sendMessage`, { method: "POST", body: "{}" })).status).toBe(200);
+    expect(net.calls).toEqual([`${PRIMARY}/bot1:abc/sendMessage`, `${FALLBACK}/bot1:abc/sendMessage`]);
+  });
+
+  it("отмена запроса вызывающим — не повод переключаться", async () => {
+    const { route: proxy, logs } = route();
+    const controller = new AbortController();
+    const net = network({
+      [PRIMARY]: () => {
+        controller.abort();
+        return new DOMException("This operation was aborted", "AbortError");
+      },
+      [FALLBACK]: ok,
+    });
+    await expect(proxy.fetchVia(net.fetch)(`${PRIMARY}/x`, { signal: controller.signal })).rejects.toThrow();
+    expect(net.calls).toEqual([`${PRIMARY}/x`]);
+    expect(logs).toEqual([]);
+    expect(proxy.currentBase()).toBe(PRIMARY);
+  });
+
+  it("оба адреса не отвечают — ошибка наружу", async () => {
+    const { route: proxy } = route();
+    const net = network({ [PRIMARY]: () => networkError("ECONNREFUSED"), [FALLBACK]: () => networkError("ECONNREFUSED") });
+    await expect(proxy.fetchVia(net.fetch)(`${PRIMARY}/x`)).rejects.toThrow("fetch failed");
+    expect(net.calls).toEqual([`${PRIMARY}/x`, `${FALLBACK}/x`]);
+  });
+
+  it("запрос не к основному адресу идёт как есть", async () => {
+    const { route: proxy } = route();
+    const net = network({});
+    await proxy.fetchVia(net.fetch)("https://api.vk.com/method/x");
+    expect(net.calls).toEqual(["https://api.vk.com/method/x"]);
+  });
+
+  it("в журнал не попадает адрес запроса с токеном", async () => {
+    const { route: proxy, logs } = route();
+    const net = network({ [PRIMARY]: () => networkError("ECONNREFUSED", `connect ECONNREFUSED ${PRIMARY}/bot1:secret/getMe`), [FALLBACK]: ok });
+    await proxy.fetchVia(net.fetch)(`${PRIMARY}/bot1:secret/getMe`);
+    expect(logs.join("\n")).not.toContain("secret");
+  });
+});
+
+describe("замечания ревью", () => {
+  /** Запрос, который висит, пока его не отменят сигналом. */
+  const hanging = (calls: string[], url: string, signal?: AbortSignal | null) =>
+    new Promise<Response>((_resolve, reject) => {
+      calls.push(url);
+      signal?.addEventListener("abort", () => reject(signal.reason));
+    });
+
+  it("основной висит дольше срока попытки — повторяемый запрос уходит через запасной со своим сроком", async () => {
+    const { route: proxy } = route();
+    const calls: string[] = [];
+    let fallbackSignalAborted: boolean | undefined;
+    const fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.startsWith(PRIMARY)) return hanging(calls, url, init?.signal);
+      calls.push(url);
+      fallbackSignalAborted = init?.signal?.aborted;
+      return ok();
+    }) as typeof globalThis.fetch;
+    // Вызывающий даёт общий срок, как адаптер Telegram: он не должен убить попытку через запасной
+    const response = await proxy.fetchVia(fetch, { attemptTimeoutMs: 30 })(`${PRIMARY}/bot1:abc/getMe`, { signal: AbortSignal.timeout(40) });
+    expect(response.status).toBe(200);
+    expect(calls).toEqual([`${PRIMARY}/bot1:abc/getMe`, `${FALLBACK}/bot1:abc/getMe`]);
+    expect(fallbackSignalAborted).toBe(false);
+    expect(proxy.currentBase()).toBe(FALLBACK);
+  });
+
+  it("основной не соединился до срока вызывающего — отправка человеку уходит через запасной", async () => {
+    const { route: proxy } = route();
+    const calls: string[] = [];
+    const fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      calls.push(url);
+      if (url.startsWith(PRIMARY)) {
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        throw networkError("UND_ERR_CONNECT_TIMEOUT");
+      }
+      if (init?.signal?.aborted) throw init.signal.reason;
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      if (init?.signal?.aborted) throw init.signal.reason;
+      return ok();
+    }) as typeof globalThis.fetch;
+    const send = proxy.fetchVia(fetch, { attemptTimeoutMs: 200, isReplaySafe: () => false });
+    const response = await send(`${PRIMARY}/bot1:abc/sendMessage`, { method: "POST", body: "{}", signal: AbortSignal.timeout(45) });
+    expect(response.status).toBe(200);
+    expect(calls).toEqual([`${PRIMARY}/bot1:abc/sendMessage`, `${FALLBACK}/bot1:abc/sendMessage`]);
+  });
+
+  it("основной завис после отправки — сообщение человеку не повторяется, следующее идёт через запасной", async () => {
+    const { route: proxy } = route();
+    const calls: string[] = [];
+    const fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.startsWith(PRIMARY)) return hanging(calls, url, init?.signal);
+      calls.push(url);
+      return ok();
+    }) as typeof globalThis.fetch;
+    const send = proxy.fetchVia(fetch, { attemptTimeoutMs: 20, isReplaySafe: () => false });
+    await expect(send(`${PRIMARY}/bot1:abc/sendMessage`, { method: "POST", body: "{}" })).rejects.toThrow();
+    expect(calls).toEqual([`${PRIMARY}/bot1:abc/sendMessage`]);
+    await send(`${PRIMARY}/bot1:abc/sendMessage`, { method: "POST", body: "{}" });
+    expect(calls.at(-1)).toBe(`${FALLBACK}/bot1:abc/sendMessage`);
+  });
+
+  it("отмена вызывающим при сроке попытки — ничего не повторяет и не переключает", async () => {
+    const { route: proxy } = route();
+    const calls: string[] = [];
+    const controller = new AbortController();
+    const fetch = (async (input: RequestInfo | URL, init?: RequestInit) => hanging(calls, String(input), init?.signal)) as typeof globalThis.fetch;
+    const pending = proxy.fetchVia(fetch, { attemptTimeoutMs: 1000 })(`${PRIMARY}/x`, { signal: controller.signal });
+    setTimeout(() => controller.abort(), 10);
+    await expect(pending).rejects.toThrow();
+    expect(calls).toEqual([`${PRIMARY}/x`]);
+    expect(proxy.currentBase()).toBe(PRIMARY);
+  });
+
+  it("502/503 самого получателя (JSON, «нет провайдера») — ответ как есть, без переключения", async () => {
+    for (const status of [502, 503, 504]) {
+      const { route: proxy, logs } = route();
+      const net = network({
+        [PRIMARY]: () => new Response(JSON.stringify({ error: { message: "No endpoints found" } }), { status, headers: { "content-type": "application/json" } }),
+        [FALLBACK]: ok,
+      });
+      expect((await proxy.fetchVia(net.fetch)(`${PRIMARY}/chat/completions`, { method: "POST", body: "{}" })).status).toBe(status);
+      expect(net.calls).toHaveLength(1);
+      expect(logs).toEqual([]);
+      expect(proxy.currentBase()).toBe(PRIMARY);
+    }
+  });
+
+  it("запоздавший успех основного, начатый до сбоя, не возвращает на основной", async () => {
+    const { route: proxy } = route();
+    let releaseSlow!: () => void;
+    let slow = true;
+    const fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.startsWith(PRIMARY) && slow) {
+        slow = false;
+        await new Promise<void>((resolve) => (releaseSlow = resolve));
+        return ok();
+      }
+      if (url.startsWith(PRIMARY)) throw networkError("ECONNREFUSED");
+      return ok();
+    }) as typeof globalThis.fetch;
+    const send = proxy.fetchVia(fetch);
+    const longStream = send(`${PRIMARY}/stream`);
+    await send(`${PRIMARY}/b`);
+    expect(proxy.currentBase()).toBe(FALLBACK);
+    releaseSlow();
+    await longStream;
+    expect(proxy.currentBase()).toBe(FALLBACK);
+  });
+
+  it("после остывания основной пробует один запрос; остальные, пока проба идёт, — через запасной", async () => {
+    const { route: proxy, time } = route({ cooldownMs: 1000 });
+    const calls: string[] = [];
+    let primaryDown = true;
+    let releaseProbe!: () => void;
+    const fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      calls.push(url);
+      if (url.startsWith(PRIMARY) && primaryDown) throw networkError("ECONNREFUSED");
+      if (url.startsWith(PRIMARY)) await new Promise<void>((resolve) => (releaseProbe = resolve));
+      return ok();
+    }) as typeof globalThis.fetch;
+    const send = proxy.fetchVia(fetch);
+    await send(`${PRIMARY}/a`);
+    primaryDown = false;
+    time.advance(1001);
+    const probe = send(`${PRIMARY}/probe`);
+    await send(`${PRIMARY}/other`);
+    expect(calls.slice(-2)).toEqual([`${PRIMARY}/probe`, `${FALLBACK}/other`]);
+    releaseProbe();
+    await probe;
+    expect(proxy.currentBase()).toBe(PRIMARY);
+  });
+
+  it("адрес с тем же началом, но другим путём (…/tg2 против …/tg) идёт как есть", async () => {
+    const { route: proxy } = route({ primary: "https://h.test/tg", fallback: "https://ams.test/tg" });
+    const net = network({ "https://h.test/tg2": () => networkError("ECONNREFUSED") });
+    await expect(proxy.fetchVia(net.fetch)("https://h.test/tg2/x")).rejects.toThrow();
+    expect(net.calls).toEqual(["https://h.test/tg2/x"]);
+  });
+});
+
+describe("маршрут из окружения", () => {
+  it("без запасного адреса маршрута нет — всё как раньше", () => {
+    expect(proxyRouteFromEnv({ TELEGRAM_API_BASE_URL: PRIMARY }, "TELEGRAM_API_BASE_URL")).toBeUndefined();
+    expect(proxyRouteFromEnv({ TELEGRAM_API_BASE_URL: PRIMARY, TELEGRAM_API_FALLBACK_BASE_URL: " " }, "TELEGRAM_API_BASE_URL")).toBeUndefined();
+  });
+
+  it("с запасным — маршрут; один на процесс для одной пары адресов (память о переключении общая)", () => {
+    const env = { TELEGRAM_API_BASE_URL: PRIMARY, TELEGRAM_API_FALLBACK_BASE_URL: FALLBACK };
+    const first = proxyRouteFromEnv(env, "TELEGRAM_API_BASE_URL");
+    expect(first?.primary).toBe(PRIMARY);
+    expect(first?.fallback).toBe(FALLBACK);
+    expect(proxyRouteFromEnv({ ...env }, "TELEGRAM_API_BASE_URL")).toBe(first);
+  });
+
+  it("запасной без основного ничего не включает", () => {
+    expect(proxyRouteFromEnv({ TELEGRAM_API_FALLBACK_BASE_URL: FALLBACK }, "TELEGRAM_API_BASE_URL")).toBeUndefined();
+  });
+});
