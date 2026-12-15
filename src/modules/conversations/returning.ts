@@ -4,7 +4,7 @@ import { leadMagnetVersions } from "../lead-magnets/schema";
 import { CONTINUABLE_END_STATUSES, snapshotContinues } from "./after-end";
 import type { DatabaseExecutor } from "../platform/db";
 import { passages, type PassageStatus } from "./schema";
-import { afterStartOver } from "./start-over";
+import { afterStartOver, passagesAfterStartOver } from "./start-over";
 
 /** Брошенный разговор прежнего вида (без «Напоминать») продолжается, если с последнего сообщения в нём прошло меньше недели. */
 export const REOPEN_WINDOW_MS = 7 * 24 * 60 * 60_000;
@@ -25,6 +25,11 @@ export interface LastPassage {
   lastActivityAt: Date;
   /** Снимок разговора велит агенту продолжить его после конца («Агент продолжит разговор»). */
   continuesAfterEnd?: boolean;
+  /**
+   * Человек уже писал в разговор после его конца. Ответ эксперта тогда — на вопрос, который агент передал из этого же
+   * разговора, а не переход переписки к эксперту: следующее сообщение снова агенту.
+   */
+  returnedAfterEnd?: boolean;
   /** Брошенный разговор открывается снова без предела в неделю (`snapshotReopensAnyTime`). */
   reopensAnyTime?: boolean;
 }
@@ -58,13 +63,14 @@ export function whoWritesWithoutCode(input: {
   const after = (at: Date | null) => at !== null && at > lastPassage.lastActivityAt;
   if (lastPassage.status === "not_completed" && recent && !after(lastMailingSentAt) && !after(lastStaffReplyAt))
     return { kind: "reopen", passageId: lastPassage.id, ...(lastPassage.reopensAnyTime && { anyTime: true as const }) };
-  if (lastPassage.continuesAfterEnd && CONTINUABLE_END_STATUSES.includes(lastPassage.status) && !after(lastMailingSentAt) && !after(lastStaffReplyAt))
+  const staffTookOver = !lastPassage.returnedAfterEnd && after(lastStaffReplyAt);
+  if (lastPassage.continuesAfterEnd && CONTINUABLE_END_STATUSES.includes(lastPassage.status) && !after(lastMailingSentAt) && !staffTookOver)
     return { kind: "continue", passageId: lastPassage.id };
   return { kind: "inbox" };
 }
 
 /**
- * Последний разговор человека, последняя ушедшая ему рассылка и последний ответ эксперта — для `whoWritesWithoutCode`.
+ * Последний разговор человека (куда он писал последним), последняя ушедшая ему рассылка и последний ответ эксперта — для `whoWritesWithoutCode`.
  * Записанное до «Начать заново» (`resetAt`) не считается.
  */
 export async function loadWithoutCodeHistory(
@@ -78,12 +84,15 @@ export async function loadWithoutCodeHistory(
       status: passages.status,
       startedAt: passages.startedAt,
       lastPersonMessageAt: passages.lastPersonMessageAt,
+      returnedAfterEndAt: passages.returnedAfterEndAt,
       settings: leadMagnetVersions.settings,
     })
     .from(passages)
     .innerJoin(leadMagnetVersions, eq(leadMagnetVersions.id, passages.snapshotId))
-    .where(afterStartOver(passages.startedAt, resetAt, eq(passages.personId, personId)))
-    .orderBy(desc(passages.startedAt))
+    .where(passagesAfterStartOver(resetAt, eq(passages.personId, personId)))
+    // Последний — тот, куда человек писал последним: возврат по ссылке в ранний разговор делает последним его. Время
+    // сообщения и возврата — по часам приложения, а начало пишет база: оно — только при равенстве
+    .orderBy(sql`greatest(${passages.lastPersonMessageAt}, ${passages.returnedAfterEndAt}) desc nulls last`, desc(passages.startedAt))
     .limit(1);
   const lastSentTo = async (condition: SQL | undefined) => {
     const [row] = await tx
@@ -122,6 +131,7 @@ export async function loadWithoutCodeHistory(
       status: passage.status,
       lastActivityAt,
       continuesAfterEnd: snapshotContinues(passage.settings),
+      returnedAfterEnd: passage.returnedAfterEndAt !== null,
       reopensAnyTime: snapshotReopensAnyTime(passage.settings),
     },
     lastMailingSentAt,

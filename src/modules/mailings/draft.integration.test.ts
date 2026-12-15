@@ -109,6 +109,14 @@ describe("повтор отправки новой рассылки после �
     expect(await files()).toEqual([]);
   });
 
+  it("рассылка запущена, а повтор пришёл с её id (ответ потерялся у сохранённого черновика) — отдаётся как есть, без ошибки", async () => {
+    const created = await saveMailingDraft(database.db, draft({ text: "Черновик" }), dir);
+    await database.db.update(mailings).set({ status: "scheduled" }).where(eq(mailings.id, created.id));
+    const again = await saveMailingDraft(database.db, draft({ id: created.id, text: "Повтор", image: { name: "a.png", bytes: PNG } }), dir);
+    expect(again).toMatchObject({ id: created.id, status: "scheduled", text: "Черновик" });
+    expect(await files()).toEqual([]);
+  });
+
   it("вторая одновременная отправка получает рассылку, созданную первой", async () => {
     const requestId = randomUUID();
     const first = await saveMailingDraft(database.db, draft({ requestId, text: "Первая" }), dir);

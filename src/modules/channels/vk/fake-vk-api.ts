@@ -15,6 +15,8 @@ export interface VkUpload {
 export interface VkReply {
   status: number;
   body: unknown;
+  /** Связь оборвалась посреди тела ответа: заголовки со статусом пришли, тело — нет. */
+  bodyBreaks?: boolean;
 }
 
 const ok = (response: unknown): VkReply => ({ status: 200, body: { response } });
@@ -137,6 +139,15 @@ export class FakeVkApi {
 }
 
 function jsonResponse(reply: VkReply): Response {
+  if (reply.bodyBreaks) {
+    const broken = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('{"response":'));
+        controller.error(new TypeError("terminated", { cause: Object.assign(new Error("other side closed"), { code: "UND_ERR_SOCKET" }) }));
+      },
+    });
+    return new Response(broken, { status: reply.status, headers: { "content-type": "application/json" } });
+  }
   const text = typeof reply.body === "string" ? reply.body : JSON.stringify(reply.body);
   return new Response(text, { status: reply.status, headers: { "content-type": "application/json" } });
 }

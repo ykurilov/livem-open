@@ -1,6 +1,6 @@
 import { randomInt } from "node:crypto";
 import type { AgentFlowHandle, FlowEndInput } from "@ykurilov/agent-chat-flows";
-import { and, desc, eq, gt, inArray, lt, sql } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, isNull, lt, lte, sql } from "drizzle-orm";
 import { agentLogTurns } from "../agent-log/schema";
 import { callBookings } from "../booking/schema";
 import { CHANNEL_LABELS, type ChannelAdapters, type ChannelKind } from "../channels/channel";
@@ -22,6 +22,7 @@ import { tagPassageText } from "../purchases/outgoing";
 import { BUSY_RETRY_SECONDS, type FirstMessageWriter } from "../purchases/reactions";
 import { enabledMessengerHandoff, MESSENGER_HANDOFF_EVENT, type HandoffMessenger } from "./setting";
 import { handoffNotice } from "./notice";
+import { webChatOutboundVisitors } from "../web-chat/schema";
 import { messengerHandoffs, type MessengerHandoffRow } from "./schema";
 
 /** Длина кода перехода: `A-Za-z0-9`, ~143 бита — не подобрать; влезает в `start` Telegram (до 64), `ref` ВК и Max. */
@@ -41,7 +42,7 @@ export interface HandoffButton {
   url: string;
 }
 
-export type OfferResult = { ok: true; buttons: HandoffButton[] } | { ok: false; reason: "off" | "not_web" | "taken" | "no_bots" };
+export type OfferResult = { ok: true; buttons: HandoffButton[] } | { ok: false; reason: "off" | "not_web" | "taken" | "no_bots" | "ended" };
 
 /**
  * Кнопки — мессенджеры из настройки, где лидмагнит опубликован (привязан бот и есть адаптер), по одной на мессенджер,
@@ -62,7 +63,7 @@ async function handoffButtons(
 
 /**
  * Инструмент консультанта: человек в веб-чате, переход включён — строка перехода (одна на прохождение, повтор вызова
- * отдаёт ту же) и кнопки мессенджеров. Человек уже перешёл — `taken`.
+ * отдаёт ту же) и кнопки мессенджеров. Человек уже перешёл — `taken`; программа закончилась — `ended`.
  */
 export async function offerMessengerHandoff(
   db: Database,
@@ -77,6 +78,9 @@ export async function offerMessengerHandoff(
   if (!row) return { ok: false, reason: "not_web" };
   const { passage, person } = row;
   if (person.channel !== "web") return { ok: false, reason: "not_web" };
+  // Разговор, продолженный после конца программы: перенести его в мессенджер нельзя (переход берёт только идущее
+  // прохождение) — кнопок не будет, разговор идёт здесь
+  if (passage.status !== "active") return { ok: false, reason: "ended" };
   const snapshot = await getVersion(db, passage.snapshotId);
   const setting = snapshot && enabledMessengerHandoff(snapshot.settings);
   if (!setting) return { ok: false, reason: "off" };
@@ -137,7 +141,8 @@ export async function handoffStateForVisitor(
   if (!row) return messengerInvite(db, adapters, input);
   const { handoff, passage, takenBot } = row;
   if (handoff.takenAt) {
-    if (!takenBot || takenBot.channel === "web") return null;
+    // Бот удалили — перехода больше нет: разговор снова идёт в веб-чате
+    if (!takenBot || takenBot.channel === "web" || takenBot.deletedAt) return null;
     // Бот, где человек нажал «Старт»: ссылка в него и после отвязки от лидмагнита — разговор идёт там
     const url = adapters[takenBot.channel]?.entryLink(takenBot, handoff.code) ?? "";
     return { state: "taken", channel: takenBot.channel, title: CHANNEL_LABELS[takenBot.channel], url };
@@ -150,12 +155,22 @@ export async function handoffStateForVisitor(
   return buttons.length > 0 ? { state: "offered", buttons } : null;
 }
 
-/** Ответ хода, в котором агент показал кнопки, дошёл до веб-чата. */
+/**
+ * Ответ агента после показа кнопок дошёл до веб-чата: он и объясняет кнопки. Напоминание или «отвечу чуть позже» после
+ * упавшего хода — не объяснение.
+ */
 async function answeredAfter(db: DatabaseExecutor, handoff: MessengerHandoffRow): Promise<boolean> {
   const [answer] = await db
     .select({ id: outboundMessages.id })
     .from(outboundMessages)
-    .where(and(eq(outboundMessages.passageId, handoff.passageId), eq(outboundMessages.status, "sent"), gt(outboundMessages.createdAt, handoff.offeredAt)))
+    .where(
+      and(
+        eq(outboundMessages.passageId, handoff.passageId),
+        eq(outboundMessages.status, "sent"),
+        inArray(outboundMessages.kind, ["consultant", "outreach"]),
+        gt(outboundMessages.createdAt, handoff.offeredAt),
+      ),
+    )
     .limit(1);
   return Boolean(answer);
 }
@@ -186,16 +201,31 @@ async function messengerInvite(
   return { state: "messenger", channel: person.channel, title: CHANNEL_LABELS[person.channel], url: adapter.entryLink(bot, input.code) };
 }
 
-/** Посетитель веб-чата перешёл в мессенджер: его запись человека (она теперь — аккаунт мессенджера). */
+/**
+ * Посетитель веб-чата перешёл в мессенджер: его запись человека (она теперь — аккаунт мессенджера). Бот этого
+ * мессенджера удалили — перехода нет (`null`): веб-чат заводит посетителю новую запись.
+ */
 export async function handedOffPerson(db: DatabaseExecutor, visitorId: string): Promise<Person | null> {
   const [row] = await db
     .select({ person: people })
     .from(messengerHandoffs)
     .innerJoin(people, eq(people.id, messengerHandoffs.personId))
-    .where(and(eq(messengerHandoffs.visitorId, visitorId), sql`${messengerHandoffs.takenAt} is not null`))
+    .innerJoin(bots, eq(bots.id, people.botId))
+    .where(and(eq(messengerHandoffs.visitorId, visitorId), sql`${messengerHandoffs.takenAt} is not null`, isNull(bots.deletedAt)))
     .orderBy(desc(messengerHandoffs.takenAt))
     .limit(1);
   return row?.person ?? null;
+}
+
+/** Последний взятый переход посетителя — и тогда, когда бот мессенджера уже удалён; не переходил — `null`. */
+export async function lastTakenHandoffId(db: DatabaseExecutor, visitorId: string): Promise<string | null> {
+  const [row] = await db
+    .select({ id: messengerHandoffs.id })
+    .from(messengerHandoffs)
+    .where(and(eq(messengerHandoffs.visitorId, visitorId), sql`${messengerHandoffs.takenAt} is not null`))
+    .orderBy(desc(messengerHandoffs.takenAt))
+    .limit(1);
+  return row?.id ?? null;
 }
 
 /**
@@ -229,7 +259,10 @@ export async function takeMessengerHandoff(
   const [web] = await tx.select().from(people).where(eq(people.id, handoff.personId)).for("update");
   if (!passage || !web || web.channel !== "web" || input.bot.channel === "web" || !(await input.isPublishedOnBot(passage.leadMagnetId)))
     return { kind: "foreign", handoff };
+  // Старая кнопка: веб-разговор уже закончился, продолжать нечего — как обычная ссылка, без слияния с идущим в боте
+  if (passage.status !== "active") return { kind: "foreign", handoff };
 
+  await labelWebChatOutbound(tx, web);
   const merged = await absorbMessengerPerson(tx, { web, messenger: input.messenger, now: input.now, endFlow: input.endFlow });
   const [person] = await tx
     .update(people)
@@ -250,6 +283,19 @@ export async function takeMessengerHandoff(
     .where(eq(messengerHandoffs.id, handoff.id))
     .returning();
   return { kind: "taken", person: person!, handoff: taken! };
+}
+
+/** Исходящие веб-чата записи `web` — за её посетителем: после слияния записей лента браузера показывает только свои. */
+async function labelWebChatOutbound(tx: DatabaseExecutor, web: Person): Promise<void> {
+  await tx
+    .insert(webChatOutboundVisitors)
+    .select(
+      tx
+        .select({ outboundMessageId: outboundMessages.id, visitorId: sql<string>`${web.externalUserId}::uuid`.as("visitor_id") })
+        .from(outboundMessages)
+        .where(and(eq(outboundMessages.personId, web.id), eq(outboundMessages.botId, web.botId))),
+    )
+    .onConflictDoNothing();
 }
 
 /**
@@ -274,12 +320,23 @@ async function absorbMessengerPerson(
   }
   const threads = await tx.select().from(inboxThreads).where(inArray(inboxThreads.personId, [web.id, messenger.id]));
 
+  // Сброшенное «Начать заново» у записи мессенджера остаётся сброшенным: отметка сброса у `web` своя
+  if (messenger.conversationsResetAt)
+    await tx
+      .update(passages)
+      .set({ startedOver: true })
+      .where(and(eq(passages.personId, messenger.id), lte(passages.startedAt, messenger.conversationsResetAt)));
   await tx
     .update(passages)
     .set({ chatOwnerId: sql`coalesce(${passages.chatOwnerId}, ${passages.personId})`, personId: web.id })
     .where(eq(passages.personId, messenger.id));
   await tx.update(inboundMessages).set({ personId: web.id }).where(eq(inboundMessages.personId, messenger.id));
   await tx.update(outboundMessages).set({ personId: web.id }).where(eq(outboundMessages.personId, messenger.id));
+  // Одна рассылка у обеих записей — остаётся строка с доставкой: ушло подписчику бота, а веб-посетителю пропущено — мессенджерная
+  await tx.execute(sql`
+    delete from ${mailingRecipients} as own
+    where own.person_id = ${web.id} and own.outbound_message_id is null
+      and exists (select 1 from ${mailingRecipients} as other where other.mailing_id = own.mailing_id and other.person_id = ${messenger.id} and other.outbound_message_id is not null)`);
   await tx.execute(sql`
     delete from ${mailingRecipients} as own
     where own.person_id = ${messenger.id}
@@ -323,12 +380,18 @@ export interface HandoffContinueDependencies {
   clock: Clock;
   writer: FirstMessageWriter;
   flow: Pick<AgentFlowHandle, "signal">;
+  /** Аварийная остановка бюджета: первым агент не пишет, продолжение ждёт её снятия. */
+  isEmergencyStopped(): Promise<boolean>;
 }
+
+/** Пока действует аварийная остановка, продолжение после перехода проверяет её снова через столько секунд. */
+export const EMERGENCY_STOP_RETRY_SECONDS = 15 * 60;
 
 /**
  * Задача `messenger-handoff-continue`: после «Старта» по коду сценарий получает событие `messenger_handoff` (переход
  * применится в начале хода), агент пишет первым — продолжение, — и оно уходит в мессенджер. Повтор задачи не шлёт
- * второго события и второго сообщения. Чат занят ходом — повтор через минуту.
+ * второго события и второго сообщения. Чат занят ходом — повтор через минуту; аварийная остановка — проверка снова через
+ * `EMERGENCY_STOP_RETRY_SECONDS`, пока её не снимут.
  */
 export async function continueInMessenger(deps: HandoffContinueDependencies, handoffId: string): Promise<void> {
   const [row] = await deps.db
@@ -347,6 +410,10 @@ export async function continueInMessenger(deps: HandoffContinueDependencies, han
   const idempotencyKey = `handoff:${handoffId}`;
   const [sent] = await deps.db.select({ id: outboundMessages.id }).from(outboundMessages).where(eq(outboundMessages.idempotencyKey, idempotencyKey));
   if (sent) return;
+  if (await deps.isEmergencyStopped()) {
+    await deps.queue.enqueue("messenger-handoff-continue", { handoffId }, { delaySeconds: EMERGENCY_STOP_RETRY_SECONDS });
+    return;
+  }
   const written = await deps.writer.writeFirst({
     ownerId,
     chatId: passage.chatId,
@@ -376,6 +443,38 @@ export async function continueInMessenger(deps: HandoffContinueDependencies, han
     idempotencyKey,
   });
   if (recorded.created) await scheduleOutboundSend(deps.queue, recorded.id);
+}
+
+/**
+ * Продолжение не ушло через столько после «Старта» — задача потерялась (исчерпала повторы, пока лежали модель или база):
+ * её ставит подмётчик. Позже `HANDOFF_CONTINUATION_RECOVERY_MS` не будим: человек давно ушёл.
+ */
+export const HANDOFF_CONTINUATION_LOST_AFTER_MS = 15 * 60_000;
+const HANDOFF_CONTINUATION_RECOVERY_MS = 24 * 60 * 60_000;
+const HANDOFF_RECOVERY_BATCH = 100;
+
+/**
+ * Подмётчик: человек нажал «Старт» в мессенджере, разговор идёт, а продолжения нет — задача `messenger-handoff-continue`
+ * заново. При аварийной остановке бюджета продолжение ждёт само (своей отложенной задачей). Возвращает число задач.
+ */
+export async function recoverMessengerHandoffs(deps: Pick<HandoffContinueDependencies, "db" | "queue" | "clock" | "isEmergencyStopped">): Promise<number> {
+  const now = deps.clock.now().getTime();
+  const lost = await deps.db
+    .select({ id: messengerHandoffs.id })
+    .from(messengerHandoffs)
+    .innerJoin(passages, eq(passages.id, messengerHandoffs.passageId))
+    .where(
+      and(
+        lt(messengerHandoffs.takenAt, new Date(now - HANDOFF_CONTINUATION_LOST_AFTER_MS)),
+        gt(messengerHandoffs.takenAt, new Date(now - HANDOFF_CONTINUATION_RECOVERY_MS)),
+        eq(passages.status, "active"),
+        sql`not exists (select 1 from ${outboundMessages} where ${outboundMessages.idempotencyKey} = 'handoff:' || ${messengerHandoffs.id})`,
+      ),
+    )
+    .limit(HANDOFF_RECOVERY_BATCH);
+  if (lost.length === 0 || (await deps.isEmergencyStopped())) return 0;
+  for (const { id } of lost) await deps.queue.enqueue("messenger-handoff-continue", { handoffId: id }, { singletonKey: id });
+  return lost.length;
 }
 
 async function lastSentBefore(db: DatabaseExecutor, passageId: string, before: Date) {

@@ -222,6 +222,8 @@ export interface HeadlessConsultant {
 }
 
 const SERVICES_IN_MEMORY = 50;
+/** Сколько раз агент пробует написать первым по событию, если ход падает; дальше уходит готовый текст. */
+export const FIRST_MESSAGE_ATTEMPTS = 3;
 
 /** Окно тишины пачки SDK, мс: сообщения человека, пришедшие за это время одно за другим, уйдут консультанту одним ходом. */
 export const BURST_QUIET_MS = 4000;
@@ -253,6 +255,8 @@ export function createHeadlessConsultant(options: HeadlessConsultantOptions): He
   // Ход, остановленный во время остановки, — «Стоп» службы, а не сбой: «Стопа» и срока хода у бота нет
   let shuttingDown = false;
   const unattended = new Set<Promise<void>>();
+  /** Чаты, где агент сейчас пишет первым по событию (`writeFirst`). */
+  const eventTurns = new Set<string>();
 
   /**
    * Брошенная пачка — службе версии своего чата: у каждой версии своя инструкция. Службы нет — создаётся. Чат не разговор
@@ -284,7 +288,10 @@ export function createHeadlessConsultant(options: HeadlessConsultantOptions): He
 
   /** Отметки хода приложения — у хода на пачку; хвост хода — от них. */
   const burstTurnHooks = {
-    beforeTurn: async ({ userId, chat, burstMessageIds }: { userId: string; chat: { id: string }; burstMessageIds?: string[] }) => {
+    beforeTurn: async ({ userId, chat, action, burstMessageIds }: { userId: string; chat: { id: string }; action: string; burstMessageIds?: string[] }) => {
+      // Хвост прошлого хода человека (отсчёт, вложения) к событию не относится. Чистится в начале хода события, а не
+      // до него: занятый чат дорабатывает свой ход со своим хвостом
+      if (action === "notice" && eventTurns.has(chat.id)) tails.set(chat.id, null);
       if (!burstMessageIds || !options.onBurstTurn) return;
       const turn = await options.onBurstTurn({ ownerId: userId, chatId: chat.id, burstMessageIds });
       if (turn) tails.set(chat.id, turn.tail);
@@ -547,28 +554,40 @@ export function createHeadlessConsultant(options: HeadlessConsultantOptions): He
 
     async writeFirst({ ownerId, chatId, deliveryKey, title, usageSource, timeZone }) {
       const service = await serviceOfChat(chatId);
-      // Хвост прошлого хода человека (отсчёт, вложения) к событию не относится
-      tails.set(chatId, null);
-      const result = await service.deliverNotices({
-        ownerId,
-        chatId,
-        notices: [{ kind: "app", name: APP_EVENT_NOTICE, title }],
-        wakeAgent: true,
-        awaitAnswer: true,
-        deliveryKey,
-        // Пишет первым по событию (покупка, переход в мессенджер), не касание программы — своя строка расхода
-        usageSource,
-        ...(timeZone && { timeZone }),
-      });
-      if (result.status === "busy") return { kind: "busy" };
-      if (result.status === "chat_gone" || !result.messageId) return { kind: "no_turn" };
-      // Повтор после записанного ответа: ход не начинается, ответ — тот, что уже в истории
-      const answer = result.answer ? await chatStorage.getMessage(result.answer.messageId) : await answerTo(chatId, result.messageId);
-      if (!answer) return { kind: "no_turn" };
-      if (answer.status !== "complete")
-        throw new ConsultantTurnFailedError(answer.status, answer.error?.kind, shuttingDown && answer.status === "stopped", result.messageId);
-      const { text, video, image } = await answerOf(chatStorage, answer);
-      return { kind: "answer", text, video, image };
+      eventTurns.add(chatId);
+      try {
+        for (let attempt = 1; ; attempt++) {
+          const result = await service.deliverNotices({
+            ownerId,
+            chatId,
+            notices: [{ kind: "app", name: APP_EVENT_NOTICE, title }],
+            wakeAgent: true,
+            awaitAnswer: true,
+            deliveryKey: attempt === 1 ? deliveryKey : `${deliveryKey}#${attempt}`,
+            // Пишет первым по событию (покупка, переход в мессенджер), не касание программы — своя строка расхода
+            usageSource,
+            ...(timeZone && { timeZone }),
+          });
+          if (result.status === "busy") return { kind: "busy" };
+          if (result.status === "chat_gone" || !result.messageId) return { kind: "no_turn" };
+          // Повтор после записанного ответа: ход не начинается, ответ — тот, что уже в истории
+          const answer = result.answer ? await chatStorage.getMessage(result.answer.messageId) : await answerTo(chatId, result.messageId);
+          if (!answer) return { kind: "no_turn" };
+          if (answer.status === "complete") {
+            const { text, video, image } = await answerOf(chatStorage, answer);
+            return { kind: "answer", text, video, image };
+          }
+          if (answer.status === "streaming") return { kind: "busy" };
+          // Ход этого вызова упал — повторит задача
+          if (result.turnStarted)
+            throw new ConsultantTurnFailedError(answer.status, answer.error?.kind, shuttingDown && answer.status === "stopped", result.messageId);
+          // Упал ход прошлого вызова (сбой модели, перезапуск): SDK по тому же ключу хода не начнёт — событие заново со
+          // следующим ключом. Попытки кончились — уходит готовый текст
+          if (attempt >= FIRST_MESSAGE_ATTEMPTS) return { kind: "no_turn" };
+        }
+      } finally {
+        eventTurns.delete(chatId);
+      }
     },
 
     async flush({ waitForAnswersMs }) {

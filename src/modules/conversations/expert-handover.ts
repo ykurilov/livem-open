@@ -38,8 +38,10 @@ export function createExpertHandoverPort(deps: { db: Database; queue: JobEnqueue
       const [lead] = await deps.db.select({ draft: leadMagnets.draft }).from(leadMagnets).where(eq(leadMagnets.id, passage.leadMagnetId));
       const who = person?.displayName?.trim() || "Без имени";
       const from = lead?.draft.name ? `\nЛидмагнит: «${lead.draft.name}»` : "";
+      // Повтор того же вызова (ход переигран) — тот же ключ; новая просьба идёт после нового сообщения человека
+      const request = passage.lastPersonMessageAt?.toISOString() ?? "none";
       await queueAgentHandoverNotices(deps, {
-        key: `${passage.id}:${createHash("sha256").update(summary).digest("hex").slice(0, 16)}`,
+        key: `${passage.id}:${request}:${createHash("sha256").update(summary).digest("hex").slice(0, 16)}`,
         text: `Агент передал вам вопрос: ${who}\n${summary}${from}\nОтветьте во «Входящих».`,
       });
       return { ok: true };

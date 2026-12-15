@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import type { ReactNode } from "react";
 import { CHAT_API_VISITOR_HEADER } from "@/modules/chat-api";
 import { currentAppOrigin } from "@/modules/platform/request-origin";
-import { MESSAGE_MAX_LENGTH } from "@/modules/web-chat/web-chat";
+import { FEED_FIRST_LOAD_LIMIT, MESSAGE_MAX_LENGTH } from "@/modules/web-chat/web-chat";
 
 export const metadata: Metadata = { title: "API чата лидмагнита — Живые лидмагниты" };
 
@@ -69,8 +69,9 @@ export default async function ApiDocsPage() {
           после входа и приходит в ленте. Вход повторять можно: тот же посетитель продолжает тот же разговор.
         </Endpoint>
         <Endpoint method="GET" path="/api/v1/chats/{код}/messages?since={время}">
-          Лента разговора: <C>{`{ "messages": [...], "handoff": null }`}</C>. Без <C>since</C> — вся история, с <C>since</C> (время ISO 8601) — только
-          сообщения новее.
+          Лента разговора: <C>{`{ "messages": [...], "handoff": null }`}</C>. Без <C>since</C> — последние {FEED_FIRST_LOAD_LIMIT} сообщений, с <C>since</C>
+          (время ISO 8601) — все сообщения новее. Более ранние сообщения API не отдаёт. Если посетитель тем временем начал другой лидмагнит,
+          ответ — <C>409</C> с <C>current</C> (идущий разговор) и <C>closed</C>: <C>true</C> — этот чат закончен, <C>false</C> — вход в него начнёт его заново.
         </Endpoint>
         <Endpoint method="POST" path="/api/v1/chats/{код}/messages">
           Сообщение посетителя. JSON <C>{`{ "text": "…", "clientId": "…" }`}</C> или форма <C>multipart/form-data</C> с полями <C>text</C>,{" "}
@@ -102,7 +103,7 @@ export default async function ApiDocsPage() {
         <p>
           Агент может позвать посетителя продолжить в мессенджере. Тогда в ленте приходит <C>handoff</C>:
         </p>
-        <Code>{`// предложение: кнопки мессенджеров, поле ввода можно оставить
+        <Code>{`// предложение: кнопки мессенджеров; вместо поля ввода покажите их, сообщения сюда не принимаются (409)
 { "state": "offered", "buttons": [{ "channel": "telegram", "title": "Telegram", "url": "https://t.me/…" }] }
 
 // посетитель перешёл: дальше разговор там, сообщения сюда не принимаются (409)
@@ -136,7 +137,7 @@ export default async function ApiDocsPage() {
             <C>413</C> — фото больше 10 МБ.
           </li>
           <li>
-            <C>429</C> — слишком часто: подождите и повторите. С ключом ограничения считаются на весь ключ, из браузера — по адресу посетителя в сети.
+            <C>429</C> — слишком часто: подождите и повторите. С ключом ограничения считаются по каждому посетителю из <C>Livem-Visitor</C>, а общий предел ключа рассчитан на вебинар в сотни человек; из браузера — по адресу посетителя в сети.
           </li>
           <li>
             <C>503</C> — временный сбой: повторите тот же запрос (с тем же <C>clientId</C>).

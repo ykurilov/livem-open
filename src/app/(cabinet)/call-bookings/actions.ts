@@ -2,7 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { requireUser } from "@/modules/access";
-import { cancelCallByExpert, disconnectCallNoticeBot, startCallNoticeConnect } from "@/modules/booking";
+import { CallNoticeBotMissingError, cancelCallByExpert, disconnectCallNoticeBot, startCallNoticeConnect } from "@/modules/booking";
 import { createChannelAdapters } from "@/modules/channels";
 import { INBOX_REPLY_LIMIT } from "@/modules/inbox";
 import { systemClock } from "@/modules/platform/clock";
@@ -31,15 +31,21 @@ export async function cancelCallBookingAction(bookingId: string, _previous: Call
   );
   revalidatePath("/call-bookings");
   revalidatePath("/calls");
-  return cancelled ? { done: true } : { error: "Запись уже отменена или перенесена" };
+  return cancelled ? { done: true } : { error: "Запись уже отменена, перенесена или созвон прошёл — обновите страницу" };
 }
 
 export async function startCallNoticeConnectAction(botId: string, _previous: CallBookingActionState): Promise<CallBookingActionState> {
   await requireUser();
   if (!isUuid(botId)) return { error: "Бот не найден — обновите страницу" };
-  const { link } = await startCallNoticeConnect(getDatabase().db, createChannelAdapters(), botId);
-  revalidatePath("/call-bookings");
-  return { link };
+  try {
+    const { link } = await startCallNoticeConnect(getDatabase().db, createChannelAdapters(), botId);
+    revalidatePath("/call-bookings");
+    return { link };
+  } catch (error) {
+    if (!(error instanceof CallNoticeBotMissingError)) throw error;
+    revalidatePath("/call-bookings");
+    return { error: "Этого бота уже удалили — обновите страницу" };
+  }
 }
 
 export async function disconnectCallNoticeAction(botId: string, _previous: CallBookingActionState): Promise<CallBookingActionState> {

@@ -634,3 +634,30 @@ describe("доставка сообщений первым через наш б�
     expect(kit.channel.sent).toHaveLength(sent);
   });
 });
+
+describe("порядок с очередью исходящих", () => {
+  it("касание не обгоняет более раннее неушедшее сообщение тому же человеку: «повторить» после его паузы", async () => {
+    const before = kit.textsTo(person).length;
+    const [earlier] = await database.db
+      .insert(outboundMessages)
+      .values({ botId: kit.bot.id, personId, kind: "consultant", text: "Ответ на паузе мессенджера", idempotencyKey: randomUUID(), nextAttemptAt: new Date(kit.clock.now().getTime() + 30_000) })
+      .returning();
+    const touch = message();
+    const outcome = await delivery()(touch);
+    expect(outcome.status).toBe("retry");
+    expect((outcome as { afterMs?: number }).afterMs).toBeGreaterThanOrEqual(30_000);
+    expect(kit.textsTo(person)).toHaveLength(before);
+
+    // Раннее ушло — касание уходит следом
+    await database.db.update(outboundMessages).set({ status: "sent" }).where(eq(outboundMessages.id, earlier!.id));
+    expect(await delivery()({ ...touch, attempt: 2 })).toEqual({ status: "delivered" });
+    expect(kit.textsTo(person).at(-1)).toBe(touch.text);
+  });
+
+  it("сообщения, записанные после касания, его не держат", async () => {
+    const touch = message();
+    await database.db.insert(outboundMessages).values({ botId: kit.bot.id, personId, kind: "outreach", text: touch.text, idempotencyKey: `flow:${touch.messageId}`, status: "failed", error: "сбой" });
+    await database.db.insert(outboundMessages).values({ botId: kit.bot.id, personId, kind: "consultant", text: "Позже", idempotencyKey: randomUUID(), nextAttemptAt: new Date(kit.clock.now().getTime() + 30_000) });
+    expect(await delivery()({ ...touch, attempt: 2 })).toEqual({ status: "delivered" });
+  });
+});

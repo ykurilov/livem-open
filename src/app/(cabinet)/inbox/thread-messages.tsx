@@ -22,9 +22,12 @@ export function ThreadMessages({ personId, lastMessageId, children }: { personId
   useLayoutEffect(() => {
     const element = list.current;
     if (!element) return;
+    const justOpened = openedFor.current !== personId;
+    // Новая переписка открывается внизу, а не на прокрутке предыдущего человека
+    if (justOpened) atBottom.current = true;
     if (atBottom.current) element.scrollTop = element.scrollHeight;
     markScrolled(element);
-    if (openedFor.current === personId) return;
+    if (!justOpened) return;
     openedFor.current = personId;
     // Открыли переписку — на экране и последний вопрос, и поле ответа под ним
     element.closest("[data-inbox-thread]")?.scrollIntoView({ block: "nearest" });

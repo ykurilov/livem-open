@@ -31,6 +31,11 @@ export interface VoiceAccessPorts {
 const VOICE_CHAT_FALLBACK = "voice";
 
 const VOICE_OFF: ResolvedUser = { refused: { code: "voice_off", message: "Голосовой ввод выключен" } };
+/**
+ * Разговор ещё не начался: без прохождения расход диктовки не на кого записать, а мимо дневного лимита и аварийной
+ * остановки голос не идёт. Прохождение заводится при открытии чата, поэтому ждать — секунды.
+ */
+const VOICE_NOT_READY: ResolvedUser = { refused: { code: "voice_not_ready", message: "Разговор ещё начинается — попробуйте через пару секунд" } };
 
 /**
  * Кто может диктовать: посетитель веб-чата — в чате ссылки, кабинет — в «Проверке»; в обоих случаях только при включённом
@@ -47,7 +52,7 @@ export function createVoiceUserResolver(ports: VoiceAccessPorts): (request: Requ
       if (!visitorId) return null;
       if (!(await ports.webChatVoiceEnabled(code))) return VOICE_OFF;
       const payer = await ports.webChatPayer(visitorId, code);
-      return { id: payer?.ownerId ?? `web-visitor:${visitorId}` };
+      return payer ? { id: payer.ownerId } : VOICE_NOT_READY;
     }
     const user = await ports.cabinetUser(request);
     if (!user) return null;

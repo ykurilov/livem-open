@@ -1,5 +1,5 @@
 import { getDatabase } from "@/modules/platform/db";
-import { isWebPushEndpoint, saveWebChatSubscription, type WebPushSubscription } from "@/modules/web-chat";
+import { isWebPushEndpoint, saveWebChatSubscription, webChatRequestRefusal, type WebPushSubscription } from "@/modules/web-chat";
 import { currentVisitor, jsonResponse } from "@/modules/web-chat/server";
 
 export const dynamic = "force-dynamic";
@@ -16,6 +16,8 @@ function subscriptionOf(value: unknown): WebPushSubscription | null {
 
 /** Подписка посетителя на уведомления о новых сообщениях; `{ subscription: null }` — отписка. */
 export async function POST(request: Request) {
+  const refusal = webChatRequestRefusal(request.headers, { json: true });
+  if (refusal) return jsonResponse({ error: refusal.error }, refusal.status);
   const visitor = await currentVisitor();
   if (!visitor) return jsonResponse({ error: "Откройте чат по ссылке заново" }, 401);
   const body = (await request.json().catch(() => null)) as { subscription?: unknown } | null;

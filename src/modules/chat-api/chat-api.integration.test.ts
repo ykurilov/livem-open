@@ -86,7 +86,7 @@ async function openSession(code: string, init: Omit<Init, "body"> = {}) {
 
 async function history(code: string, init: Omit<Init, "body"> = {}) {
   const response = await api.messages(request(`/api/v1/chats/${code}/messages`, init), code);
-  return { response, body: (await response.json()) as { messages?: Message[]; handoff?: unknown; error?: string } };
+  return { response, body: (await response.json()) as { messages?: Message[]; handoff?: unknown; error?: string; current?: unknown; closed?: boolean } };
 }
 
 async function say(code: string, text: string, init: Omit<Init, "body"> = {}) {
@@ -149,6 +149,21 @@ describe("API из браузера", () => {
     const again = await openSession(lead.code, { token: first.body.token! });
     expect(again.body.token).toBe(first.body.token);
     expect((await history(lead.code, { token: first.body.token! })).body.messages).toHaveLength(3);
+  });
+
+  it("в соседней вкладке начался другой лидмагнит — лента старой не отдаёт его ответы, а называет идущий разговор", async () => {
+    const yoga = await kit.publish({ name: "Курс по йоге" });
+    const dance = await kit.publish({ name: "Курс по танцам" });
+    const { body } = await openSession(yoga.code);
+    const token = body.token!;
+    await openSession(dance.code, { token });
+    await say(dance.code, "Я танцую", { token });
+
+    const stale = await history(yoga.code, { token });
+    expect(stale.response.status).toBe(409);
+    expect(stale.body).toMatchObject({ current: { code: dance.code, title: "Курс по танцам" }, closed: false });
+    expect(stale.body.messages).toBeUndefined();
+    expect((await history(dance.code, { token })).body.messages!.map((item) => item.text)).toContain("Я танцую");
   });
 
   it("сайт не из списка: ни входа, ни ленты, ни сообщения — разговор не начинается, модель не тратится", async () => {
@@ -274,6 +289,13 @@ describe("ключ лидмагнита", () => {
     expect((await openSession(lead.code, fromServer(second.key, "v-1"))).response.status).toBe(200);
   });
 
+  it("два одновременных выпуска оставляют один действующий ключ", async () => {
+    const lead = await kit.publish();
+    await Promise.all(Array.from({ length: 4 }, () => issueChatApiKey(kit.db, lead.leadMagnetId)));
+    const active = (await kit.db.select().from(chatApiKeys).where(eq(chatApiKeys.leadMagnetId, lead.leadMagnetId))).filter((row) => row.revokedAt === null);
+    expect(active).toHaveLength(1);
+  });
+
   it("отозванный и выдуманный ключ — 401; ключ другого лидмагнита — 403; разговор не начинается", async () => {
     const lead = await kit.publish();
     const other = await kit.publish();
@@ -354,6 +376,24 @@ describe("API с сервера эксперта", () => {
     expect(report.byLink.reduce((sum, row) => sum + row.arrived, 0)).toBe(1);
   });
 
+  it("пределы частоты с ключом — у каждого посетителя эксперта свои, а на весь ключ рассчитаны на большой вебинар", async () => {
+    const lead = await kit.publish();
+    const { key } = await issueChatApiKey(kit.db, lead.leadMagnetId);
+    const session = (visitor: string) => api.session(request(`/api/v1/chats/${lead.code}/session`, { ...fromServer(key, visitor), body: {} }), lead.code);
+    const visitors = Array.from({ length: 160 }, (_, index) => `crm-${index}`);
+    for (const visitor of visitors) expect((await session(visitor)).status).toBe(200);
+    for (const visitor of visitors.slice(0, 130)) {
+      const sent = await api.send(request(`/api/v1/chats/${lead.code}/messages`, { ...fromServer(key, visitor), body: { text: "Привет", clientId: randomUUID() } }), lead.code);
+      expect(sent.status).toBe(200);
+    }
+
+    // Один посетитель, который входит без конца, упирается в свой предел, а не в общий
+    const busy: number[] = [];
+    for (let attempt = 0; attempt < 130; attempt++) busy.push((await session("crm-busy")).status);
+    expect(busy).toContain(429);
+    expect((await session(visitors[0]!)).status).toBe(200);
+  }, 120_000);
+
   it("разрешённые сайты к серверу не относятся: запрос без Origin с ключом работает при непустом списке", async () => {
     const lead = await kit.publish();
     await saveAllowedSites(kit.db, lead.leadMagnetId, "other-site.ru");
@@ -395,7 +435,9 @@ describe("фото клиента", () => {
     expect(imageParts).toHaveLength(1);
 
     const photoItem = (await history(lead.code, { token: body.token! })).body.messages!.find((item) => item.from === "person");
-    expect(photoItem?.imageUrl).toEqual(sent.body.item!.imageUrl);
+    // Подпись адреса зависит от часа выдачи: сравнивается сам путь к картинке
+    const imagePath = (url: string | undefined) => url && new URL(url, "http://x").pathname;
+    expect(imagePath(photoItem?.imageUrl)).toEqual(imagePath(sent.body.item!.imageUrl));
     const image = await api.image(new Request(photoItem!.imageUrl!), photoItem!.id);
     expect(image.status).toBe(200);
     expect(new Uint8Array(await image.arrayBuffer())).toEqual(PNG);

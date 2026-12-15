@@ -27,3 +27,8 @@ export async function startConversationsOver(db: Database, personId: string, at:
 export function afterStartOver(column: AnyPgColumn, resetAt: Date | null, condition: SQL | undefined): SQL | undefined {
   return resetAt ? and(condition, gt(column, resetAt)) : condition;
 }
+
+/** Прохождения после «Начать заново» человека, без сброшенных у влитой в него записи мессенджера (`started_over`). */
+export function passagesAfterStartOver(resetAt: Date | null, condition: SQL | undefined): SQL | undefined {
+  return and(afterStartOver(passages.startedAt, resetAt, condition), eq(passages.startedOver, false));
+}

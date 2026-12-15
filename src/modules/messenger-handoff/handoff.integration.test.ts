@@ -2,10 +2,10 @@ import { randomUUID } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createTestDatabase, type TestDatabase } from "../../../tests/integration/db-helper";
-import { createLiveDialogKit, DEFAULT_CONSULTANT_REPLY, KIT_CIPHER, type LiveDialogKit } from "../../../tests/integration/live-dialog-kit";
+import { createLiveDialogKit, DEFAULT_CONSULTANT_REPLY, KIT_CIPHER, providerOutage, type LiveDialogKit } from "../../../tests/integration/live-dialog-kit";
 import type { AgentFlow } from "@ykurilov/agent-chat-flows/format";
 import { callBookings } from "../booking/schema";
-import { leadMagnetBots } from "../channels/schema";
+import { bots, leadMagnetBots, outboundMessages } from "../channels/schema";
 import { inboxThreads } from "../inbox/schema";
 import type { LeadMagnetSettings } from "../lead-magnets";
 import { people } from "../people/schema";
@@ -16,12 +16,14 @@ import {
   readWebChat,
   sendWebChatMessage,
   webChatMessengerHandoff,
+  webChatOtherChat,
   type WebChatDependencies,
 } from "../web-chat";
 import { createSenlerApi } from "../senler/api";
 import { FakeSenlerApi } from "../senler/fake-senler-api";
 import { createSenlerSettings } from "../senler";
-import { MESSENGER_HANDOFF_USAGE_SOURCE, offerMessengerHandoff } from "./handoff";
+import { updateSettings } from "../platform/settings";
+import { EMERGENCY_STOP_RETRY_SECONDS, HANDOFF_CONTINUATION_LOST_AFTER_MS, MESSENGER_HANDOFF_USAGE_SOURCE, offerMessengerHandoff } from "./handoff";
 import { MESSENGER_HANDOFF_EVENT } from "./setting";
 import { messengerHandoffs } from "./schema";
 
@@ -336,6 +338,30 @@ describe("переход из веб-чата в мессенджер", () => {
     expect((await handoffState(token, lead.code))?.state).toBe("offered");
   });
 
+  it("ход с кнопками упал: служебное сообщение или напоминание не выводят кнопки без объяснения агента", async () => {
+    const lead = await kit.publish(HANDOFF);
+    const token = await open(lead.code);
+    await say(token, "Я дизайнер");
+    const [passage] = await kit.db.select().from(passages).where(eq(passages.personId, await webPersonId(token)));
+    const [person] = await kit.db.select().from(people).where(eq(people.id, passage!.personId));
+    expect((await offerMessengerHandoff(kit.db, kit.dialogAdapters, { ownerId: passage!.personId, chatId: passage!.chatId })).ok).toBe(true);
+    for (const kind of ["system", "reminder"] as const)
+      await kit.db.insert(outboundMessages).values({
+        botId: person!.botId,
+        personId: passage!.personId,
+        passageId: passage!.id,
+        kind,
+        text: "Отвечу чуть позже",
+        status: "sent",
+        sentAt: kit.clock.now(),
+        idempotencyKey: `test-${randomUUID()}`,
+      });
+    expect(await handoffState(token, lead.code)).toBeNull();
+    // Ответ агента дошёл — кнопки на месте поля
+    await say(token, "Хорошо");
+    expect((await handoffState(token, lead.code))?.state).toBe("offered");
+  });
+
   it("кнопок не осталось (бот отвязали) — веб-чат не тупик: поле ввода открыто, разговор продолжается здесь", async () => {
     const { lead, token } = await offered();
     await kit.db.delete(leadMagnetBots).where(eq(leadMagnetBots.leadMagnetId, lead.leadMagnetId));
@@ -371,6 +397,189 @@ describe("переход из веб-чата в мессенджер", () => {
     await pressStart("tg-lev", other.code);
     expect((await kit.personOf("tg-lev"))?.id).toBe(personId);
     expect((await kit.passagesOf("tg-lev")).map((row) => row.leadMagnetId)).toContain(other.leadMagnetId);
+  });
+
+  it("после перехода человек открыл в веб-чате другой лидмагнит (не из бота): старая вкладка не видит его ленту, а получает адрес идущего разговора", async () => {
+    const { token, code, lead } = await offered();
+    kit.reply = () => ({ text: CONTINUATION });
+    await pressStart("tg-lev", code);
+    const other = await kit.publish({ name: "Другой лидмагнит" });
+    await kit.db.delete(leadMagnetBots).where(eq(leadMagnetBots.leadMagnetId, other.leadMagnetId));
+    kit.reply = () => ({ text: "Привет из другого лидмагнита" });
+    expect(await openWebChat(deps, { token, code: other.code, address })).toMatchObject({ kind: "opened" });
+    await kit.drain();
+
+    const visitor = await visitorOf(token);
+    const handoff = await handoffState(token, lead.code);
+    expect(handoff).toMatchObject({ state: "taken" });
+    // Лента общая: ответы другого лидмагнита читались бы под названием перешедшего разговора
+    expect(await webChatOtherChat(kit.db, lead.code, visitor, kit.clock.now(), handoff)).toEqual({
+      closed: false,
+      current: { code: other.code, title: "Другой лидмагнит" },
+    });
+    // Вкладка другого лидмагнита свой чат не теряет
+    expect(await webChatOtherChat(kit.db, other.code, visitor, kit.clock.now(), await handoffState(token, other.code))).toBeNull();
+  });
+
+  it("человек перешёл в мессенджер и в веб-чат не возвращался: вкладка перехода не считается чужой", async () => {
+    const { token, code, lead } = await offered();
+    kit.reply = () => ({ text: CONTINUATION });
+    await pressStart("tg-lev", code);
+    const handoff = await handoffState(token, lead.code);
+    expect(handoff).toMatchObject({ state: "taken" });
+    expect(await webChatOtherChat(kit.db, lead.code, await visitorOf(token), kit.clock.now(), handoff)).toBeNull();
+  });
+
+  it("аварийная остановка бюджета: после «Старта» агент первым не пишет, продолжение — когда её сняли", async () => {
+    const { code } = await offered();
+    kit.reply = () => ({ text: CONTINUATION });
+    const calls = kit.consultantCalls().length;
+    await updateSettings(kit.db, { monthlyBudgetUsd: "0" });
+    try {
+      // Повтор при остановке бесконечен: выполняются только задачи, чей срок наступил
+      await kit.send("tg-nina", `/start ${code}`, { startCode: code });
+      await kit.runDue();
+      expect(kit.consultantCalls()).toHaveLength(calls);
+      expect(kit.textsTo("tg-nina")).toEqual([]);
+      kit.clock.advance(EMERGENCY_STOP_RETRY_SECONDS * 1000);
+      await kit.runDue();
+      expect(kit.textsTo("tg-nina")).toEqual([]);
+    } finally {
+      await updateSettings(kit.db, { monthlyBudgetUsd: null });
+    }
+    kit.clock.advance(EMERGENCY_STOP_RETRY_SECONDS * 1000);
+    await kit.drain();
+    expect(kit.textsTo("tg-nina")).toEqual([CONTINUATION]);
+  });
+
+  it("старая кнопка, а веб-разговор уже закончился — «Старт» как обычная ссылка: записи людей не сливаются", async () => {
+    const course = await kit.publish({ name: "Курс в боте" });
+    await pressStart("tg-oleg", course.code);
+    const messenger = await kit.personOf("tg-oleg");
+    const { token, code, lead } = await offered();
+    const webId = await webPersonId(token);
+    await kit.db.update(passages).set({ status: "completed", endedAt: kit.clock.now(), nextReminderAt: null }).where(eq(passages.personId, webId));
+
+    await pressStart("tg-oleg", code);
+    expect((await kit.personOf("tg-oleg"))?.id).toBe(messenger!.id);
+    const [web] = await kit.db.select().from(people).where(eq(people.id, webId));
+    expect(web).toMatchObject({ channel: "web" });
+    const [handoff] = await kit.db.select().from(messengerHandoffs).where(eq(messengerHandoffs.code, code));
+    expect(handoff?.takenAt).toBeNull();
+    // Как ссылка лидмагнита в боте: его разговор у человека мессенджера
+    expect((await kit.passagesOf("tg-oleg")).map((row) => row.leadMagnetId)).toContain(lead.leadMagnetId);
+  });
+
+  it("бот, куда перешёл человек, удалён — перехода нет: веб-чат снова принимает сообщения, прежняя переписка на месте", async () => {
+    const { lead, token, code } = await offered();
+    kit.reply = () => ({ text: CONTINUATION });
+    await pressStart("tg-polina", code);
+    await kit.db.update(bots).set({ deletedAt: kit.clock.now() }).where(eq(bots.id, kit.bot.id));
+
+    expect(await handoffState(token, lead.code)).toBeNull();
+    expect(await openWebChat(deps, { token, code: lead.code, address })).toMatchObject({ kind: "opened" });
+    await kit.drain();
+    kit.reply = () => ({ text: "Отвечаю здесь." });
+    expect(await say(token, "Я снова тут")).toMatchObject({ ok: true });
+    const texts = (await readWebChat(kit.db, kit.clock, await visitorOf(token))).map((item) => item.text);
+    expect(texts).toContain(BUTTONS_REPLY);
+    expect(texts.slice(-2)).toEqual(["Я снова тут", "Отвечаю здесь."]);
+  });
+
+  it("два браузера перешли в один аккаунт мессенджера — лента каждого показывает только свои ответы", async () => {
+    const first = await offered();
+    kit.reply = () => ({ text: CONTINUATION });
+    await pressStart("tg-roma", first.code);
+    const firstFeed = await readWebChat(kit.db, kit.clock, await visitorOf(first.token));
+
+    kit.reply = webReply;
+    const second = await offered({ ...HANDOFF, firstMessage: "Здравствуйте из второго чата" });
+    kit.reply = () => ({ text: CONTINUATION });
+    await pressStart("tg-roma", second.code);
+
+    expect(await readWebChat(kit.db, kit.clock, await visitorOf(first.token))).toEqual(firstFeed);
+    const secondTexts = (await readWebChat(kit.db, kit.clock, await visitorOf(second.token))).map((item) => item.text);
+    expect(secondTexts.join("\n")).toContain("Здравствуйте из второго чата");
+    expect(secondTexts.filter((text) => text === BUTTONS_REPLY)).toHaveLength(1);
+  });
+
+  it("модель упала на продолжении после перехода: повтор задачи пишет продолжение заново, а не падает тем же ответом", async () => {
+    const { code } = await offered();
+    let down = true;
+    kit.reply = () => {
+      if (down) throw providerOutage();
+      return { text: CONTINUATION };
+    };
+    await kit.send("tg-gleb", `/start ${code}`, { startCode: code });
+    await expect(kit.drain()).rejects.toThrow(/Ход консультанта не закончился ответом/);
+    expect(kit.textsTo("tg-gleb")).toEqual([]);
+
+    down = false;
+    const [handoff] = await kit.db.select().from(messengerHandoffs).where(eq(messengerHandoffs.code, code));
+    await kit.dialog.continueInMessenger(handoff!.id);
+    await kit.drain();
+    expect(kit.textsTo("tg-gleb")).toEqual([CONTINUATION]);
+  });
+
+  it("модель падает на каждом повторе продолжения: после нескольких попыток уходит запасной текст, а не тишина", async () => {
+    const { code } = await offered();
+    kit.reply = () => {
+      throw providerOutage();
+    };
+    await kit.send("tg-gena", `/start ${code}`, { startCode: code });
+    await kit.runDue("messenger-handoff-continue");
+    const [handoff] = await kit.db.select().from(messengerHandoffs).where(eq(messengerHandoffs.code, code));
+    let failures = 0;
+    for (let attempt = 0; attempt < 10; attempt++) {
+      try {
+        await kit.dialog.continueInMessenger(handoff!.id);
+        break;
+      } catch {
+        failures++;
+      }
+    }
+    await kit.drain();
+    expect(failures).toBeGreaterThan(1);
+    expect(failures).toBeLessThan(10);
+    expect(kit.textsTo("tg-gena")).toEqual([DEFAULT_CONSULTANT_REPLY]);
+  });
+
+  it("задача продолжения исчерпала повторы — подмётчик ставит её снова, продолжение уходит один раз", async () => {
+    const { code } = await offered();
+    kit.reply = () => ({ text: CONTINUATION });
+    await kit.send("tg-dina", `/start ${code}`, { startCode: code });
+    await kit.runDue("messenger-handoff-continue");
+    // Задача пропала: исчерпала повторы, пока лежали модель или база
+    kit.queue.pending.splice(0, kit.queue.pending.length, ...kit.queue.pending.filter((job) => job.name !== "messenger-handoff-continue"));
+    await kit.drain();
+    expect(kit.textsTo("tg-dina")).toEqual([]);
+
+    await kit.dialog.sweepStuck();
+    await kit.drain();
+    expect(kit.textsTo("tg-dina")).toEqual([]);
+
+    kit.clock.advance(HANDOFF_CONTINUATION_LOST_AFTER_MS + 60_000);
+    await kit.dialog.sweepStuck();
+    await kit.drain();
+    expect(kit.textsTo("tg-dina")).toEqual([CONTINUATION]);
+    await kit.dialog.sweepStuck();
+    await kit.drain();
+    expect(kit.textsTo("tg-dina")).toEqual([CONTINUATION]);
+  });
+
+  it("разговор продолжается после конца программы — кнопок мессенджера нет, и инструмент их не обещает", async () => {
+    const lead = await kit.publish(HANDOFF);
+    const token = await open(lead.code);
+    await say(token, "Я дизайнер");
+    const [passage] = await kit.db.select().from(passages).where(eq(passages.personId, await webPersonId(token)));
+    await kit.db
+      .update(passages)
+      .set({ status: "completed", endedAt: kit.clock.now(), returnedAfterEndAt: kit.clock.now(), nextReminderAt: null })
+      .where(eq(passages.id, passage!.id));
+
+    const result = await offerMessengerHandoff(kit.db, kit.dialogAdapters, { ownerId: passage!.personId, chatId: passage!.chatId });
+    expect(result).toEqual({ ok: false, reason: "ended" });
+    expect(await handoffState(token, lead.code)).toBeNull();
   });
 
   it("расход продолжения после перехода — своей строкой журнала, не «покупкой»", async () => {

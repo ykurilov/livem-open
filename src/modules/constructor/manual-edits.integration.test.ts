@@ -30,6 +30,7 @@ import {
   saveExpertCardDescription,
   saveExpertEdit,
   saveExpertFlowEdit,
+  saveExpertSalesCard,
   type ConstructorEndpoint,
 } from "./index";
 
@@ -333,6 +334,20 @@ describe("сценарий с доски", () => {
     });
     const after = (await getLeadMagnet(database.db, lead.id))!;
     expect(after.draft.fieldIds).toEqual([field.id]);
+  });
+});
+
+describe("заготовки продаж и ручная правка настроек", () => {
+  it("заготовка, сохранённая после открытия формы, не пропадает при сохранении настроек", async () => {
+    const opened = (await getLeadMagnet(database.db, lead.id))!;
+    const saved = await saveExpertSalesCard(database.db, lead.id, { stateId: null, title: "Цена", when: "спросили про цену", text: "Курс стоит 5000", mode: "verbatim" });
+    expect(saved.ok).toBe(true);
+
+    await saveExpertEdit(database.db, lead.id, { settings: { ...opened.draft, firstMessage: "Добрый день!" }, expectedVersionId: opened.draftVersionId });
+
+    const after = (await getLeadMagnet(database.db, lead.id))!;
+    expect(after.draft.firstMessage).toBe("Добрый день!");
+    expect(after.draft.salesCards).toEqual([expect.objectContaining({ title: "Цена", text: "Курс стоит 5000" })]);
   });
 });
 

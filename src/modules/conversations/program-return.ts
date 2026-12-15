@@ -4,7 +4,7 @@ import { leadMagnetVersions } from "../lead-magnets/schema";
 import type { Person } from "../people";
 import type { DatabaseExecutor } from "../platform/db";
 import { passages, type PassageStatus } from "./schema";
-import { afterStartOver } from "./start-over";
+import { passagesAfterStartOver } from "./start-over";
 
 /** Программа, брошенная ради другого лидмагнита («не завершил»), не закончилась: возврат по ссылке начинает её заново. */
 const PROGRAM_END_STATUSES: PassageStatus[] = ["completed", "term_ended", "blocked"];
@@ -19,8 +19,7 @@ export async function programEnded(tx: DatabaseExecutor, person: Pick<Person, "i
     .from(passages)
     .innerJoin(leadMagnetVersions, eq(leadMagnetVersions.id, passages.snapshotId))
     .where(
-      afterStartOver(
-        passages.startedAt,
+      passagesAfterStartOver(
         person.conversationsResetAt,
         and(eq(passages.personId, person.id), eq(passages.leadMagnetId, leadMagnetId), inArray(passages.status, PROGRAM_END_STATUSES)),
       ),

@@ -3,6 +3,7 @@
 import { useActionState, useState } from "react";
 import { Alert, Button, Field, Input } from "@/ui/primitives";
 import { Select, type SelectOption } from "@/ui";
+import { useEditsSinceSend } from "@/ui/edits-since-send";
 import { submitKeepingFields } from "@/ui/submit-keeping-fields";
 import { connectSenlerAction, disconnectSenlerAction, saveSenlerGroupsAction, type SenlerFormState } from "../senler-actions";
 import { ACTION_SEND_FAILED, keepingFormOnSendFailure } from "@/ui/form-upload";
@@ -69,13 +70,13 @@ export function SenlerGroupsForm(props: {
     Object.fromEntries(props.leadMagnets.map((lead) => [lead.id, lead.groupId ?? AS_BOT])),
   );
   // «Сохранено» относится к выбору на момент нажатия: новый выбор его снимает
-  const [edited, setEdited] = useState<SenlerFormState | null>(null);
+  const { editedSinceSend, markEdited, submit } = useEditsSinceSend(state);
   const known = new Set(props.groups.map((group) => group.value));
   // Группу удалили в Senler — показываем это в списке, а не пустое место
   const withMissing = (id: string): SelectOption[] => (id && !known.has(id) ? [{ value: id, label: "Группа удалена в Senler" }] : []);
 
   return (
-    <form className="flex max-w-xl flex-col gap-[var(--yk-space-4)]" onSubmit={submitKeepingFields(formAction)}>
+    <form className="flex max-w-xl flex-col gap-[var(--yk-space-4)]" onSubmit={submit(formAction)}>
       <input type="hidden" name="defaultGroupId" value={defaultGroupId} />
       {Object.entries(leadMagnetGroups).map(([leadMagnetId, groupId]) => (
         <input key={leadMagnetId} type="hidden" name={`leadMagnetGroup:${leadMagnetId}`} value={groupId} />
@@ -88,7 +89,7 @@ export function SenlerGroupsForm(props: {
           value={defaultGroupId}
           onValueChange={(value) => {
             setDefaultGroupId(value);
-            setEdited(state);
+            markEdited();
           }}
         />
         <span className="text-[length:var(--yk-text-small-size)] text-[var(--yk-muted)]">
@@ -107,7 +108,7 @@ export function SenlerGroupsForm(props: {
                 value={leadMagnetGroups[lead.id] ?? AS_BOT}
                 onValueChange={(value) => {
                   setLeadMagnetGroups((current) => ({ ...current, [lead.id]: value }));
-                  setEdited(state);
+                  markEdited();
                 }}
               />
             </div>
@@ -119,7 +120,7 @@ export function SenlerGroupsForm(props: {
           {state.error}
         </Alert>
       ) : null}
-      {state.saved && state !== edited ? <Alert variant="success" title="Сохранено" /> : null}
+      {state.saved && !editedSinceSend ? <Alert variant="success" title="Сохранено" /> : null}
       <div>
         <Button type="submit" loading={pending}>
           Сохранить группы

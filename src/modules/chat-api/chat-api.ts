@@ -2,24 +2,28 @@ import { webChatCodeOfVoiceChat } from "../voice/access";
 import { clientAddress } from "../web-chat/address";
 import {
   findWebChatVisitor,
-  newVisitorsPerAddress,
+  messagesPerKey,
+  newVisitorsPerKey,
   openWebChat,
   pagesPerAddress,
   readSentMessage,
   readWebChat,
   sendWebChatMessage,
+  sessionsPerKey,
   takeWebChatLimit,
   webChatImagePath,
   webChatImageResponse,
   webChatLeadMagnetId,
   webChatMessengerHandoff,
   webChatOpenedAnswer,
+  webChatOtherChat,
   webChatPhotosAccepted,
   webChatSendAnswer,
   webChatTitle,
   webChatVoiceInput,
   type WebChatDependencies,
   type WebChatItem,
+  type WebChatLimit,
 } from "../web-chat";
 import { browserSiteRefusal, type BrowserSite } from "./allowed-sites-store";
 import { CHAT_API_KEY_PREFIX, chatApiKeyLeadMagnet } from "./keys";
@@ -57,12 +61,16 @@ export interface ChatApi {
   image(request: Request, messageId: string): Promise<Response>;
 }
 
-/** Кто пришёл: браузер с сайта или сервер эксперта за своего посетителя. `token` — посетитель веб-чата, если уже есть. */
+/**
+ * Кто пришёл: браузер с сайта или сервер эксперта за своего посетителя. `token` — посетитель веб-чата, если уже есть.
+ * `keyOf` — лидмагнит ключа сервера: на весь ключ свои пределы.
+ */
 interface Caller {
   browser: boolean;
   token: string | null;
-  /** Счёт ограничений частоты: адрес человека, у сервера — его ключ. */
+  /** Счёт ограничений частоты: адрес человека, у сервера — его посетитель. */
   address: string;
+  keyOf?: string;
 }
 
 type Entry = { ok: true; caller: Caller } | { ok: false; response: Response };
@@ -95,16 +103,22 @@ export function createChatApi(deps: ChatApiDependencies): ChatApi {
     if (!externalId || externalId.length > SERVER_VISITOR_ID_MAX_LENGTH)
       return fail(400, `Укажите id посетителя в заголовке ${CHAT_API_VISITOR_HEADER}: до ${SERVER_VISITOR_ID_MAX_LENGTH} знаков`);
 
-    const address = `key:${leadMagnetId}`;
+    const address = `key:${leadMagnetId}:${externalId}`;
     const visitorInput = { leadMagnetId, externalId, code };
     let token = await serverVisitorToken(deps, visitorInput, { create: false });
     if (!token && options.createVisitor) {
-      if (!(await takeWebChatLimit(deps.db, deps.clock.now(), newVisitorsPerAddress(address))))
+      if (!(await takeWebChatLimit(deps.db, deps.clock.now(), newVisitorsPerKey(leadMagnetId))))
         return fail(429, "Слишком много новых посетителей за час. Попробуйте позже.");
       token = await serverVisitorToken(deps, visitorInput, { create: true });
     }
-    return { ok: true, caller: { browser: false, token, address } };
+    return { ok: true, caller: { browser: false, token, address, keyOf: leadMagnetId } };
   }
+
+  /** Общий предел ключа сервера; браузеру — без него. Выбран — ответ 429. */
+  const keyLimited = async (request: Request, caller: Caller, limit: (leadMagnetId: string) => WebChatLimit): Promise<Response | null> =>
+    caller.keyOf && !(await takeWebChatLimit(deps.db, deps.clock.now(), limit(caller.keyOf)))
+      ? reply(request, { error: "Слишком много запросов по этому ключу. Подождите минуту." }, 429)
+      : null;
 
   const voiceOn = async (code: string) => deps.voiceConfigured && (await webChatVoiceInput(deps.db, code));
 
@@ -140,6 +154,8 @@ export function createChatApi(deps: ChatApiDependencies): ChatApi {
       const entry = await enter(request, code, { createVisitor: true });
       if (!entry.ok) return entry.response;
       const { caller } = entry;
+      const limited = await keyLimited(request, caller, sessionsPerKey);
+      if (limited) return limited;
       const body = (await request.json().catch(() => null)) as { timeZone?: unknown } | null;
       const timeZone = typeof body?.timeZone === "string" ? body.timeZone.slice(0, 100) : null;
       const opened = await openWebChat(deps, { token: caller.token, code, address: caller.address, timeZone });
@@ -158,8 +174,11 @@ export function createChatApi(deps: ChatApiDependencies): ChatApi {
       if (!visitor) return reply(request, { error: NO_VISITOR }, 401);
       const sinceParam = new URL(request.url).searchParams.get("since");
       const since = sinceParam ? new Date(sinceParam) : null;
-      const items = await readWebChat(deps.db, deps.clock, visitor, { since: since && !Number.isNaN(since.getTime()) ? since : undefined });
       const handoff = await webChatMessengerHandoff(deps.db, deps.adapters, visitor, code);
+      // Идёт разговор другого лидмагнита: его ответы не для этого чата (и после перехода в мессенджер, если в веб-чате начался другой)
+      const other = await webChatOtherChat(deps.db, code, visitor, deps.clock.now(), handoff);
+      if (other) return reply(request, { error: `Сейчас у вас идёт разговор «${other.current.title}»`, ...other }, 409);
+      const items = await readWebChat(deps.db, deps.clock, visitor, { since: since && !Number.isNaN(since.getTime()) ? since : undefined });
       return reply(request, { messages: items.map((item) => withSignedImage(item, visitor.id)), handoff });
     },
 
@@ -170,6 +189,8 @@ export function createChatApi(deps: ChatApiDependencies): ChatApi {
       if (!visitor) return reply(request, { error: NO_VISITOR }, 401);
       const message = await readSentMessage(request);
       if (!message.ok) return reply(request, { error: message.error }, message.status);
+      const limited = await keyLimited(request, entry.caller, messagesPerKey);
+      if (limited) return limited;
       const { text, clientId, photo } = message;
       const result = await sendWebChatMessage(deps, visitor, { text, clientId, photo, code, address: entry.caller.address });
       const answer = webChatSendAnswer(result);

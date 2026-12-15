@@ -42,6 +42,8 @@ export interface FlowTabProps {
   renderChat(chatId: string, options: { noticeLines: FlowNoticeLines }): ReactNode;
   /** «Начать заново» в тестовом чате заменило разговор «Проверки»: страница перечитывает его статус. */
   onPreviewRestarted(): void;
+  /** Часы тестового разговора сдвинуты или он начат заново: «Автоответ», который ещё думает, к нему уже не относится. */
+  onPreviewChanged(): void;
   /** Заготовка сохранена или удалена новой версией черновика: страница перечитывает черновик. */
   onSalesCardsChanged(): void;
 }
@@ -56,17 +58,18 @@ function boardPath(path: string): string | undefined {
 }
 
 /** Вкладка «Сценарий»: доска со ступенями разговора, переходами, днями и касаниями. Проверки те же, что на сервере. */
-export function FlowTab({ leadMagnetId, draftVersionId, value, savedValue, onChange, fields, locked, savedSettings, unsavedSettings, onSaved, renderChat, onPreviewRestarted, onSalesCardsChanged }: FlowTabProps) {
+export function FlowTab({ leadMagnetId, draftVersionId, value, savedValue, onChange, fields, locked, savedSettings, unsavedSettings, onSaved, renderChat, onPreviewRestarted, onPreviewChanged, onSalesCardsChanged }: FlowTabProps) {
   const catalog = useMemo(() => leadMagnetFlowCatalog(fields), [fields]);
   // Подключение живёт, пока открыт лидмагнит (оно помнит «первое открытие»), а экран чата и обновление берёт свежие
-  const latest = useRef({ renderChat, onPreviewRestarted });
-  latest.current = { renderChat, onPreviewRestarted };
+  const latest = useRef({ renderChat, onPreviewRestarted, onPreviewChanged });
+  latest.current = { renderChat, onPreviewRestarted, onPreviewChanged };
   const testChat = useMemo(
     () =>
       previewFlowTestConnection({
         leadMagnetId,
         renderChat: (chatId, options) => latest.current.renderChat(chatId, options),
         onRestarted: () => latest.current.onPreviewRestarted(),
+        onChanged: () => latest.current.onPreviewChanged(),
       }),
     [leadMagnetId],
   );

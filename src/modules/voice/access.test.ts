@@ -24,9 +24,9 @@ describe("кто может диктовать", () => {
     expect(asked).toEqual(["abc_1"]);
   });
 
-  it("разговор ещё не начался (нет человека) — диктует посетитель, расход ложится на метку посетителя", async () => {
+  it("разговор ещё не начался (нет прохождения) — отказ: платить за диктовку некому, мимо лимита и остановки нельзя", async () => {
     const resolve = createVoiceUserResolver(ports({ webChatPayer: async () => null }));
-    expect(await resolve(request(webChatVoiceChatId("abc")))).toEqual({ id: "web-visitor:visitor-1" });
+    expect(await resolve(request(webChatVoiceChatId("abc")))).toEqual({ refused: expect.objectContaining({ code: "voice_not_ready" }) });
   });
 
   it("веб-чат без cookie посетителя — не вошёл; кабинет за посетителя не считается", async () => {

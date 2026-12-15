@@ -307,6 +307,8 @@ describe("отчёт «Программа»", () => {
     // Напоминание об оплате и поздравление с покупкой — не касания программы: ответ на них — не возврат, расход — не её
     await outreachFor(day1, at("2026-10-02T08:00:00Z"), `payment-reminder:${day1.id}`);
     await outreachFor(day1, at("2026-10-02T08:30:00Z"), `purchase-congratulate:${day1.id}`);
+    // Продолжение после перехода из веб-чата в мессенджер — тоже не касание программы
+    await outreachFor(day1, at("2026-10-02T08:45:00Z"), `handoff:${randomUUID()}`);
     await answerFrom(day1, at("2026-10-02T09:00:00Z"));
     await kit.spend(day1.personId, 5, day1.chatId, PURCHASE_USAGE_SOURCE);
     // Цена касаний — журнал SDK, строка first_message; судья сценария — строка judge; ответы на человека — не в счёт

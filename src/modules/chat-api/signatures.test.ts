@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createChatSignatures, VOICE_TICKET_TTL_MS } from "./signatures";
+import { createChatSignatures, IMAGE_URL_TTL_MS, VOICE_TICKET_TTL_MS } from "./signatures";
 
 const VISITOR = "3f1e2d4c-5b6a-4789-9abc-def012345678";
 const MESSAGE = "a1b2c3d4-e5f6-4789-8abc-0123456789ab";
@@ -48,5 +48,25 @@ describe("ссылка на картинку для виджета", () => {
     url.searchParams.set("v", "00000000-0000-4000-8000-000000000000");
     expect(signatures.visitorOfImage(MESSAGE, url.searchParams)).toBeNull();
     expect(signatures.visitorOfImage(MESSAGE, new URLSearchParams())).toBeNull();
+  });
+
+  it("ссылка живёт срок: утёкший адрес картинки со временем перестаёт открываться, подделать срок нельзя", () => {
+    const time = { now: Date.UTC(2026, 10, 1, 10, 20) };
+    const signatures = signaturesAt(time);
+    const url = new URL(signatures.imageUrl("https://livem.example", VISITOR, MESSAGE));
+    time.now += IMAGE_URL_TTL_MS - 1000;
+    expect(signatures.visitorOfImage(MESSAGE, url.searchParams)).toBe(VISITOR);
+    time.now += 2 * 60 * 60_000;
+    expect(signatures.visitorOfImage(MESSAGE, url.searchParams)).toBeNull();
+    url.searchParams.set("e", String(time.now + 60_000));
+    expect(signatures.visitorOfImage(MESSAGE, url.searchParams)).toBeNull();
+  });
+
+  it("в пределах часа адрес тот же: лента не перекачивает картинку при каждом чтении", () => {
+    const time = { now: Date.UTC(2026, 10, 1, 10, 20) };
+    const signatures = signaturesAt(time);
+    const first = signatures.imageUrl("https://livem.example", VISITOR, MESSAGE);
+    time.now += 10 * 60_000;
+    expect(signatures.imageUrl("https://livem.example", VISITOR, MESSAGE)).toBe(first);
   });
 });

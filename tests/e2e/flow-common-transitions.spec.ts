@@ -142,7 +142,12 @@ test("SDK121: readOnly позволяет просмотр общих прави
   try {
     const constructor = await openConstructor(page);
     const input = constructor.getByRole("textbox");
-    await input.fill("Проверь сценарий"); await input.press("Enter");
+    // Ввод до того, как поле достроилось, пропадает: ждём, пока «Отправить» примет текст
+    await expect(async () => {
+      await input.fill("Проверь сценарий");
+      await expect(constructor.getByRole("button", { name: "Отправить", exact: true })).toBeEnabled({ timeout: 2000 });
+    }).toPass({ timeout: 30_000 });
+    await input.press("Enter");
     await openTab(page, "Сценарий");
     await expect(board.getByText("Только просмотр")).toBeVisible();
     const panel = await common(page, board);

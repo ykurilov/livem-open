@@ -8,7 +8,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { WebChatElsewhere, WebChatHandoffState, WebChatItem } from "@/modules/web-chat/web-chat";
 import { webChatVoiceChatId } from "@/modules/voice/access";
 import { readStorage, removeStorage, writeStorage } from "@/ui/web-chat/browser-storage";
-import { pageTransport, REQUEST_TIMEOUT_MS } from "@/ui/web-chat/transport";
+import { pageTransport, REQUEST_TIMEOUT_MS, type PageAddress } from "@/ui/web-chat/transport";
 import { useWebChat } from "@/ui/web-chat/use-web-chat";
 import { WebChatView } from "@/ui/web-chat/web-chat-view";
 
@@ -58,7 +58,7 @@ export function WebChat({
     () =>
       pageTransport(
         code,
-        () => takeResumeFromAddress(code),
+        () => takeAddress(code),
         () => removeStorage(PENDING_RESUME_KEY + code),
       ),
     [code],
@@ -215,14 +215,16 @@ function StartOverButton({ code }: { code: string }) {
  * Код входа (`resume`) действует только в веб-приложении с экрана «Домой»: его адрес старта задаёт наш манифест. В обычной
  * вкладке это чужая ссылка — по ней посторонний подсадил бы человека в свой разговор и читал бы его. Адрес чистится всегда,
  * а код ждёт подтверждённого входа в хранилище страницы: обновление после сбоя сети не заведёт нового посетителя.
+ * Признак уведомления читается до очистки. Веб-приложение с экрана «Домой» открыто значком, а не ссылкой.
  */
-function takeResumeFromAddress(code: string): string | null {
+function takeAddress(code: string): PageAddress {
   const params = new URLSearchParams(window.location.search);
   const fromAddress = params.get("resume");
+  const fromNotification = params.get("from") === "notification";
   if (params.has("resume") || params.has("from")) window.history.replaceState(null, "", window.location.pathname);
-  if (!isStandalone()) return null;
+  if (!isStandalone()) return { resume: null, fromNotification, fromHomeScreen: false };
   if (fromAddress) writeStorage(PENDING_RESUME_KEY + code, fromAddress);
-  return fromAddress ?? readStorage(PENDING_RESUME_KEY + code);
+  return { resume: fromAddress ?? readStorage(PENDING_RESUME_KEY + code), fromNotification, fromHomeScreen: true };
 }
 
 /** Подписка этого браузера (новая или прежняя) — на сервер; сбой — исключение. */

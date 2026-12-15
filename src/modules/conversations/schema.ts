@@ -107,6 +107,11 @@ export const passages = appSchema.table(
      * возврат. Пускает ход в законченное прохождение; статус, итог и конец не меняются (`continuesAfterEnd`).
      */
     returnedAfterEndAt: timestamp("returned_after_end_at", { withTimezone: true }),
+    /**
+     * Разговор сброшен «Начать заново» у записи мессенджера, влитой при переходе из веб-чата: отметка сброса у общего
+     * человека своя, а этот разговор по-прежнему не решает, куда идут сообщения (`passagesAfterStartOver`).
+     */
+    startedOver: boolean("started_over").notNull().default(false),
   },
   (table) => [
     uniqueIndex("passages_chat").on(table.chatId),

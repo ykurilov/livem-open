@@ -28,6 +28,10 @@ export const callWindows = appSchema.table("call_windows", {
 export const CALL_BOOKING_STATUSES = ["booked", "rescheduled", "cancelled"] as const;
 export type CallBookingStatus = (typeof CALL_BOOKING_STATUSES)[number];
 
+/** Последствия изменения записи: уведомления эксперту, напоминание человеку, событие сценария «записался». */
+export const CALL_BOOKING_EFFECTS = ["notices", "reminder", "event"] as const;
+export type CallBookingEffect = (typeof CALL_BOOKING_EFFECTS)[number];
+
 /** Кто отменил запись. */
 export type CallCancelledBy = "person" | "expert";
 
@@ -56,6 +60,16 @@ export const callBookings = appSchema.table(
     /** Перенос: новая запись. */
     rescheduledToId: uuid("rescheduled_to_id"),
     reminderSentAt: timestamp("reminder_sent_at", { withTimezone: true }),
+    /**
+     * Последствия записи, переноса или отмены, которые ещё не доведены (`CallBookingEffect`): ставятся в транзакции
+     * изменения, снимаются по одному после удачи. Процесс упал после фиксации — их доводит подмётчик.
+     */
+    effectsPending: text("effects_pending").array().$type<CallBookingEffect[]>(),
+    /**
+     * Событие сценария взято в работу (время базы): пока отметка свежая, второй ход и подмётчик его не шлют. Процесс упал
+     * между взятием и отправкой — по истечении срока событие возьмёт подмётчик. Снимается вместе с событием.
+     */
+    eventClaimedAt: timestamp("event_claimed_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [

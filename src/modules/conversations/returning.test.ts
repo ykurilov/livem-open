@@ -70,6 +70,13 @@ describe("сообщение без кода без идущего разгов�
     expect(whoWritesWithoutCode({ lastPassage: { ...lastPassage, status: "blocked" }, lastMailingSentAt: null, lastStaffReplyAt: null, now: NOW })).toEqual({ kind: "inbox" });
   });
 
+  it("вернулся после конца, агент передал вопрос, эксперт ответил — разговор с агентом продолжается (аудит 20, P)", () => {
+    const lastPassage = { id: "p1", status: "completed" as const, lastActivityAt: ago(2 * DAY), continuesAfterEnd: true, returnedAfterEnd: true };
+    expect(whoWritesWithoutCode({ lastPassage, lastMailingSentAt: null, lastStaffReplyAt: ago(DAY), now: NOW })).toEqual({ kind: "continue", passageId: "p1" });
+    // Рассылка после возврата по-прежнему уводит во «Входящие»
+    expect(whoWritesWithoutCode({ lastPassage, lastMailingSentAt: ago(DAY), lastStaffReplyAt: null, now: NOW })).toEqual({ kind: "inbox" });
+  });
+
   it("завершил, срок вышел, заблокировал — во «Входящие», даже если недавно", () => {
     for (const status of ["completed", "term_ended", "blocked"] as const) {
       const lastPassage = { id: "p1", status, lastActivityAt: ago(DAY) };

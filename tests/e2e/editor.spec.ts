@@ -1,7 +1,9 @@
 import { expect, test } from "@playwright/test";
 import { seal } from "../../src/auth/core/cookie-seal";
+import { createLeadMagnet } from "../../src/modules/lead-magnets";
+import { connectDatabase } from "../../src/modules/platform/db";
 import { E2E_SCRIPT } from "../../src/modules/platform/e2e-script";
-import { E2E_BASE_URL, E2E_COOKIE_SECRET, E2E_EMAIL } from "./e2e-env";
+import { E2E_BASE_URL, E2E_COOKIE_SECRET, E2E_EMAIL, e2eDatabaseUrl } from "./e2e-env";
 import { openCreateForm, openTab } from "./open-tab";
 
 test.beforeEach(async ({ context }) => {
@@ -65,6 +67,13 @@ test("эксперт создаёт лидмагнит, правит его че
   await expect(leaveDialog).toBeHidden();
   await expect(page).toHaveURL(/\/lead-magnets\/[0-9a-f-]{36}$/);
   await expect(firstMessageField).toHaveValue("Черновик правки");
+  // И «Назад» браузера
+  await page.goBack();
+  await expect(leaveDialog).toBeVisible();
+  await leaveDialog.getByRole("button", { name: "Остаться" }).click();
+  await expect(leaveDialog).toBeHidden();
+  await expect(page).toHaveURL(/\/lead-magnets\/[0-9a-f-]{36}$/);
+  await expect(firstMessageField).toHaveValue("Черновик правки");
   const unloadAsks = () =>
     page.evaluate(() => {
       const event = new Event("beforeunload", { cancelable: true });
@@ -123,6 +132,31 @@ test("эксперт создаёт лидмагнит, правит его че
   await expect(previewInput).toHaveValue("");
   // Прощание прошлого конца новый ответ не подменяет
   await expect(preview.getByText(E2E_SCRIPT.farewell)).toHaveCount(1);
+});
+
+test("редактор открыт первой страницей вкладки: «Назад» → «Уйти без сохранения» ведёт к списку лидмагнитов", async ({ context }) => {
+  const connection = connectDatabase(e2eDatabaseUrl(), { poolSize: 1 });
+  try {
+    const name = `Первая страница ${Date.now().toString(36)}`;
+    const lead = await createLeadMagnet(connection.db, { name });
+    // Вкладка, открытая ссылкой: до редактора в её истории ничего нет (у `page.goto` позади остаётся about:blank)
+    const opener = await context.newPage();
+    const opened = context.waitForEvent("page");
+    await opener.evaluate((url) => window.open(url), `${E2E_BASE_URL}/lead-magnets/${lead.id}`);
+    const page = await opened;
+    expect(await page.evaluate(() => history.length)).toBe(1);
+    await openTab(page, "Настройки");
+    await page.getByLabel("Описание карточки").fill("Несохранённое описание");
+    // Страж ухода ставит служебную запись истории после отрисовки правки: «Назад» раньше неё просто некуда
+    await expect.poll(() => page.evaluate(() => history.length)).toBe(2);
+    await page.goBack();
+    const leaveDialog = page.getByRole("dialog", { name: "Уйти без сохранения?" });
+    await leaveDialog.getByRole("button", { name: "Уйти без сохранения" }).click();
+    await expect(page).toHaveURL(new RegExp(`^${E2E_BASE_URL}/$`));
+    await expect(page.getByRole("link", { name, exact: true })).toBeVisible();
+  } finally {
+    await connection.close();
+  }
 });
 
 test("«Отмена» в «Новом лидмагните» прячет форму, но не стирает набранное", async ({ page }) => {

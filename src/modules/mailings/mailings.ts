@@ -201,7 +201,7 @@ export async function sendMailingTest(deps: MailingServiceDependencies, id: stri
     ...(mailing.imagePath && { imagePath: mailing.imagePath }),
     idempotencyKey: `mailing-test:${requestId}`,
   });
-  await deps.db.update(mailings).set({ testPersonId: person.id }).where(eq(mailings.id, id));
+  await deps.db.update(mailings).set({ testPersonId: person.id, testSentAt: deps.clock.now() }).where(eq(mailings.id, id));
 }
 
 /** Сколько человек показывать в выборе «Кому прислать пробу»; остальных находит поиск по имени. */
@@ -246,8 +246,8 @@ export async function lastTestPersonId(db: DatabaseExecutor): Promise<string | n
   const [row] = await db
     .select({ id: mailings.testPersonId })
     .from(mailings)
-    .where(sql`${mailings.testPersonId} is not null`)
-    .orderBy(desc(mailings.createdAt))
+    .where(sql`${mailings.testPersonId} is not null and ${mailings.testSentAt} is not null`)
+    .orderBy(desc(mailings.testSentAt))
     .limit(1);
   return row?.id ?? null;
 }

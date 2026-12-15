@@ -1,4 +1,4 @@
-import { and, desc, eq, isNull, lt, ne, or, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, lt, ne, or, sql } from "drizzle-orm";
 import { lockLeadMagnet } from "../lead-magnets";
 import type { Database, DatabaseExecutor } from "../platform/db";
 import { roleSwapConversations, type RoleSwapAnswerMark, type RoleSwapFinishedReason, type RoleSwapReview } from "./schema";
@@ -18,15 +18,41 @@ export const PREVIOUS_CARDS_LIMIT = 5;
 
 /** Новый идущий разговор; прежний текущий разговор лидмагнита получает отметку замены. */
 export async function startConversation(db: Database, input: StartConversationInput): Promise<RoleSwapConversation> {
-  return db.transaction(async (tx) => {
+  return (await startConversationUndoably(db, input)).conversation;
+}
+
+/**
+ * То же, что `startConversation`, и `undo`: новый разговор не состоялся — он удаляется, а прежний снова текущий.
+ * Если эксперт уже начал ещё один разговор, прежний не возвращается: текущим остаётся более новый.
+ */
+export async function startConversationUndoably(
+  db: Database,
+  input: StartConversationInput,
+): Promise<{ conversation: RoleSwapConversation; undo(): Promise<void> }> {
+  const { conversation, replacedChatIds } = await db.transaction(async (tx) => {
     await lockLeadMagnet(tx, input.leadMagnetId);
-    await tx
+    const replaced = await tx
       .update(roleSwapConversations)
       .set({ replacedAt: now, updatedAt: now })
-      .where(and(eq(roleSwapConversations.leadMagnetId, input.leadMagnetId), isNull(roleSwapConversations.replacedAt)));
+      .where(and(eq(roleSwapConversations.leadMagnetId, input.leadMagnetId), isNull(roleSwapConversations.replacedAt)))
+      .returning({ chatId: roleSwapConversations.chatId });
     const [row] = await tx.insert(roleSwapConversations).values({ ...input, status: "active" }).returning();
-    return row!;
+    return { conversation: row!, replacedChatIds: replaced.map((row) => row.chatId) };
   });
+  return {
+    conversation,
+    undo: () =>
+      db.transaction(async (tx) => {
+        await lockLeadMagnet(tx, input.leadMagnetId);
+        await tx.delete(roleSwapConversations).where(eq(roleSwapConversations.chatId, conversation.chatId));
+        if (!(await currentConversation(tx, input.leadMagnetId)) && replacedChatIds.length > 0) {
+          await tx
+            .update(roleSwapConversations)
+            .set({ replacedAt: null, updatedAt: now })
+            .where(inArray(roleSwapConversations.chatId, replacedChatIds));
+        }
+      }),
+  };
 }
 
 export async function currentConversation(db: DatabaseExecutor, leadMagnetId: string): Promise<RoleSwapConversation | null> {

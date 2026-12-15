@@ -1,0 +1,1 @@
+ALTER TABLE "app"."call_bookings" ADD COLUMN "effects_pending" text[];

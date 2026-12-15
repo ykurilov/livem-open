@@ -12,6 +12,7 @@ import {
   previousCards,
   setReview,
   startConversation,
+  startConversationUndoably,
   type StartConversationInput,
 } from "./conversations";
 import { roleSwapConversations } from "./schema";
@@ -127,6 +128,38 @@ describe("разговоры «Поменяемся ролями»", () => {
 
     expect(await previousCards(database.db, lead.id)).toEqual(["Карточка 6", "Карточка 5", "Карточка 4", "Карточка 3", "Карточка 2"]);
     expect(await previousCards(database.db, (await newLead()).id)).toEqual([]);
+  });
+
+  it("неудачный старт отменяется: нового разговора нет, прежний снова текущий", async () => {
+    const lead = await newLead();
+    const earlier = await start(lead.id, { clientCard: "Прежняя" });
+    const failed = await startConversationUndoably(database.db, {
+      chatId: randomUUID(),
+      leadMagnetId: lead.id,
+      clientBrief: null,
+      clientCard: "Не состоявшаяся",
+      topic: "Тема",
+    });
+    expect((await currentConversation(database.db, lead.id))?.chatId).toBe(failed.conversation.chatId);
+
+    await failed.undo();
+
+    expect(await currentConversation(database.db, lead.id)).toMatchObject({ chatId: earlier.chatId, replacedAt: null });
+    expect(await conversationOfChat(database.db, failed.conversation.chatId)).toBeNull();
+  });
+
+  it("отмена первого старта оставляет лидмагнит без разговора; если успел начаться более новый, прежний не возвращается", async () => {
+    const lead = await newLead();
+    const first = await startConversationUndoably(database.db, { chatId: randomUUID(), leadMagnetId: lead.id, clientBrief: null, clientCard: "Первая", topic: "Тема" });
+    await first.undo();
+    expect(await currentConversation(database.db, lead.id)).toBeNull();
+
+    const earlier = await start(lead.id);
+    const failed = await startConversationUndoably(database.db, { chatId: randomUUID(), leadMagnetId: lead.id, clientBrief: null, clientCard: "Сорвалась", topic: "Тема" });
+    const newer = await start(lead.id, { clientCard: "Новее" });
+    await failed.undo();
+    expect((await currentConversation(database.db, lead.id))?.chatId).toBe(newer.chatId);
+    expect((await conversationOfChat(database.db, earlier.chatId))?.replacedAt).toBeInstanceOf(Date);
   });
 
   it("удаление лидмагнита удаляет его разговоры", async () => {

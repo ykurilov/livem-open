@@ -64,7 +64,9 @@ describe("архив баз знаний", () => {
     await saveDraft(database.db, published.id, { ...published.draft, knowledgeIds: [] }, "manual");
     const used = (await listKnowledgeBases(database.db)).find((one) => one.id === base.id)!.usedBy;
     expect(used.map((lead) => lead.name).sort()).toEqual(["Опубликованный с базой", "Черновик с базой"]);
-    expect(used.find((lead) => lead.id === draftOnly.id)).toEqual({ id: draftOnly.id, name: "Черновик с базой" });
+    // Только в черновике — клиентам база пока не работает: консультант берёт базы опубликованной версии
+    expect(used.find((lead) => lead.id === draftOnly.id)).toEqual({ id: draftOnly.id, name: "Черновик с базой", inPublished: false });
+    expect(used.find((lead) => lead.id === published.id)).toEqual({ id: published.id, name: "Опубликованный с базой", inPublished: true });
   });
 
   it("переименование и замена файла меняют updatedAt; замена сверх предела лидмагнита — ошибка с его названием", async () => {

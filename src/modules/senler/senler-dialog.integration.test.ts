@@ -1,6 +1,6 @@
 // Бот ВК и Senler в одном сообществе: пришедший по ссылке — в группу Senler, подписчик Senler без ссылки — без ответа бота
 import { randomUUID } from "node:crypto";
-import { eq } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createTestDatabase, type TestDatabase } from "../../../tests/integration/db-helper";
 import { KIT_CIPHER, createLiveDialogKit, outboundOf, type LiveDialogKit } from "../../../tests/integration/live-dialog-kit";
@@ -10,8 +10,8 @@ import { inboundMessages, passages } from "../conversations/schema";
 import { createLabeledLink } from "../lead-magnets/links";
 import { createSenlerApi } from "./api";
 import { FakeSenlerApi, senlerError } from "./fake-senler-api";
-import { senlerConnections } from "./schema";
-import { createSenlerSettings, subscribeToSenler } from "./index";
+import { senlerConnections, senlerSubscribeAttempts } from "./schema";
+import { createSenlerSettings, subscribeToSenler, sweepSenlerSubscriptions } from "./index";
 
 let database: TestDatabase;
 let kit: LiveDialogKit;
@@ -122,6 +122,82 @@ describe("пришёл по ссылке — в группу Senler", () => {
     await subscribeToSenler(deps, passage.id);
     expect(await lastError()).toBeNull();
     expect(fake.subscribers.get(user)?.subscriptions.map((entry) => entry.subscription_id)).toEqual([101]);
+  });
+
+  it("Senler молчал дольше повторов очереди — подметальщик добавляет человека позже, один раз", async () => {
+    await connectSenler("101");
+    const user = nextUser();
+    await kit.send(user, "", { startCode: lead.code });
+    await kit.runDue("senler-subscribe");
+    const [passage] = await kit.passagesOf(user);
+    // Повторы очереди кончились, задачи нет, человека в группе нет
+    kit.queue.pending.splice(0, kit.queue.pending.length, ...kit.queue.pending.filter((job) => job.name !== "senler-subscribe"));
+    const startedAgo = (minutes: number) =>
+      kit.db.update(senlerSubscribeAttempts).set({ createdAt: new Date(kit.clock.now().getTime() - minutes * 60_000) }).where(eq(senlerSubscribeAttempts.passageId, passage!.id));
+    const sweep = () => sweepSenlerSubscriptions({ db: kit.db, queue: kit.queue, clock: kit.clock });
+
+    await startedAgo(2);
+    expect(await sweep()).toBe(0); // повторы очереди ещё идут
+    expect(fake.subscribers.get(user)).toBeUndefined();
+
+    await startedAgo(7);
+    expect(await sweep()).toBe(1);
+    await kit.drain();
+    expect(fake.subscribers.get(user)?.subscriptions.map((entry) => entry.subscription_id)).toEqual([101]);
+
+    expect(await sweep()).toBe(0); // уже в группе
+  });
+
+  it("прохождение старше суток, а попытка свежая (перешёл из веб-чата в бот позже): подметальщик отсчитывает от попытки", async () => {
+    await connectSenler("101");
+    const user = nextUser();
+    await kit.send(user, "", { startCode: lead.code });
+    await kit.runDue("senler-subscribe");
+    const [passage] = await kit.passagesOf(user);
+    kit.queue.pending.splice(0, kit.queue.pending.length, ...kit.queue.pending.filter((job) => job.name !== "senler-subscribe"));
+    const DAY_MS = 24 * 60 * 60_000;
+    await kit.db.update(passages).set({ startedAt: new Date(kit.clock.now().getTime() - 2 * DAY_MS) }).where(eq(passages.id, passage!.id));
+    await kit.db.update(senlerSubscribeAttempts).set({ createdAt: new Date(kit.clock.now().getTime() - 7 * 60_000) }).where(eq(senlerSubscribeAttempts.passageId, passage!.id));
+
+    expect(await sweepSenlerSubscriptions({ db: kit.db, queue: kit.queue, clock: kit.clock })).toBe(1);
+    await kit.drain();
+    expect(fake.subscribers.get(user)?.subscriptions.map((entry) => entry.subscription_id)).toEqual([101]);
+  });
+
+  it("эксперт сменил группу после прихода: подметальщик не подписывает человека в новую, а доводит добавление в прежнюю", async () => {
+    const settings = await connectSenler("101");
+    const joined = nextUser();
+    await kit.send(joined, "", { startCode: lead.code });
+    await kit.drain();
+    expect(fake.subscribers.get(joined)?.subscriptions.map((entry) => entry.subscription_id)).toEqual([101]);
+
+    // Второй человек: задача потерялась, Senler не добавил
+    const lost = nextUser();
+    await kit.send(lost, "", { startCode: lead.code });
+    await kit.runDue("senler-subscribe");
+    kit.queue.pending.splice(0, kit.queue.pending.length, ...kit.queue.pending.filter((job) => job.name !== "senler-subscribe"));
+
+    expect(await settings.saveGroups(kit.bot.id, { defaultGroupId: "102", leadMagnetGroups: {} })).toEqual({ ok: true });
+    const ours = [...(await kit.passagesOf(joined)), ...(await kit.passagesOf(lost))].map((row) => row.id);
+    await kit.db.update(senlerSubscribeAttempts).set({ createdAt: new Date(kit.clock.now().getTime() - 7 * 60_000) }).where(inArray(senlerSubscribeAttempts.passageId, ours));
+    // Первый уже в группе 101 — в 102 его никто не зовёт; второго доводим до группы, выбранной при его приходе
+    expect(await sweepSenlerSubscriptions({ db: kit.db, queue: kit.queue, clock: kit.clock })).toBe(1);
+    await kit.drain();
+    expect(fake.subscribers.get(joined)?.subscriptions.map((entry) => entry.subscription_id)).toEqual([101]);
+    expect(fake.subscribers.get(lost)?.subscriptions.map((entry) => entry.subscription_id)).toEqual([101]);
+  });
+
+  it("подметальщик не возвращается к давнему прохождению и к человеку без ссылки", async () => {
+    await connectSenler("101");
+    await useDefaultLeadMagnet();
+    const user = nextUser();
+    await kit.send(user, "Здравствуйте"); // пришёл без ссылки: в Senler не добавляем
+    await kit.drain();
+    const [passage] = await kit.passagesOf(user);
+    const sweep = () => sweepSenlerSubscriptions({ db: kit.db, queue: kit.queue, clock: kit.clock });
+    await kit.db.update(passages).set({ startedAt: new Date(kit.clock.now().getTime() - 7 * 60_000) }).where(eq(passages.id, passage!.id));
+    expect(await sweep()).toBe(0);
+    expect(fake.callsTo("subscribers/add")).toHaveLength(0);
   });
 
   it("снова пришёл по ссылке — в ту же группу не добавляем повторно; отписавшегося обратно не подписываем", async () => {

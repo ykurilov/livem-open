@@ -11,7 +11,8 @@ import type { EnqueueOptions, JobEnqueuer, JobName, JobPayloads } from "../platf
 import type { BotCredentials } from "./channel";
 import { FakeChannel } from "./fake";
 import { createRateLimiter, type RateLimiter } from "./rate-limiter";
-import { enqueueOutbound, requeueAfterBotRepair, requeueStuckOutbound, sendOutbound, type OutboundDependencies, type SendTarget } from "./outbound";
+import { inboxThreads } from "../inbox/schema";
+import { PHOTOS_NOT_ALLOWED_WARNING, enqueueOutbound, requeueAfterBotRepair, requeueStuckOutbound, sendOutbound, type OutboundDependencies, type SendTarget } from "./outbound";
 import { bots, outboundMessages } from "./schema";
 
 interface EnqueuedJob {
@@ -414,6 +415,27 @@ describe("отправка", () => {
     expect(failures).toEqual([]);
     expect(jobs).toHaveLength(1);
     expect(console.error).toHaveBeenCalled();
+  });
+
+  it("ответ консультанта только картинкой, а у бота нет права «Фотографии»: не ушёл — эксперту во «Входящие», а не молча", async () => {
+    const world = await seedVkPassage();
+    channel.failNext({ ok: false, reason: "photos_not_allowed" });
+    channel.failNext({ ok: false, reason: "empty" });
+    const { id } = await enqueueOutbound(dependencies(), {
+      ...draft(),
+      text: "",
+      imagePath: "images/answer.png",
+      botId: world.botId,
+      personId: world.personId,
+      passageId: world.passageId,
+    });
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    await sendOutbound(dependencies(), id);
+
+    expect(await rowOf(id)).toMatchObject({ status: "failed", error: PHOTOS_NOT_ALLOWED_WARNING, outcomePending: false });
+    const [thread] = await database.db.select().from(inboxThreads).where(eq(inboxThreads.personId, world.personId));
+    expect(thread?.unansweredCount).toBeGreaterThan(0);
+    expect(failures).toEqual([]);
   });
 
   it("прогресс частей: временный сбой после первой части запоминается и передаётся адаптеру при повторе", async () => {

@@ -48,7 +48,8 @@ export async function checkAllBots(deps: BotHealthDependencies): Promise<void> {
 /**
  * Сообщение не ушло совсем. Если бот при этом не отвечает (токен отозван, бот удалён) —
  * это беда бота: статус «ошибка» и тревога, а сообщение дождётся починки (`bot`). Бот не отвечает по временной
- * причине (сеть, прокси) — `connection`: сбой идёт в общий счёт проверок, а ждать ли связи, решает отправка.
+ * причине (сеть, прокси) — `connection`: ждать ли связи, решает отправка. В счёт сбоев он не идёт: при обрыве связи
+ * неудачных отправок за минуты бывает много, а «ошибку» бот получает только после плановых проверок раз в 10 минут.
  * Если бот жив — беда только этого сообщения (например, человек удалил аккаунт), бота не трогаем.
  */
 export async function reportSendFailure(deps: BotHealthDependencies, botId: string, _sendError: string): Promise<SendFailureCause> {
@@ -56,9 +57,9 @@ export async function reportSendFailure(deps: BotHealthDependencies, botId: stri
   if (!bot || bot.deletedAt) return "message";
   const check = await runConnectionCheck(deps, bot);
   if (!check || check.ok) return "message";
+  if (check.kind === "temporary") return "connection";
   await handleFailure(deps, bot, check);
-  if (check.kind === "invalid_token") return "bot";
-  return check.kind === "temporary" ? "connection" : "message";
+  return check.kind === "invalid_token" ? "bot" : "message";
 }
 
 async function checkBot(deps: BotHealthDependencies, bot: BotRow): Promise<void> {
@@ -72,9 +73,26 @@ async function checkBot(deps: BotHealthDependencies, bot: BotRow): Promise<void>
     await deps.db.update(bots).set({ status: "ok", statusError: null, failureKind: null, checkFailures: 0 }).where(eq(bots.id, bot.id));
   }
   if (bot.status === "error") await deps.alerts.resolve("bot_error", bot.id);
+  await reportIncoming(deps, bot, check.incomingProblem);
   // Бот в порядке — сообщения, не ушедшие из-за него, уходят заново. Проверяется каждый раз, а не только
   // на переходе из «ошибки»: сообщение могло получить пометку уже после того, как бота починили.
   await requeueAfterBotRepair(deps, bot.id);
+}
+
+/**
+ * Бот отвечает, но мессенджер не может передать нам сообщения людей (например, наш адрес недоступен). Статус бота
+ * не меняется: отправка работает. Тревога — одна на поломку, снимается, когда приём заработал.
+ */
+async function reportIncoming(deps: BotHealthDependencies, bot: BotRow, problem: string | undefined): Promise<void> {
+  if (!problem) {
+    await deps.alerts.resolve("bot_incoming", bot.id);
+    return;
+  }
+  await deps.alerts.raise(
+    "bot_incoming",
+    `Бот «${bot.title}» (@${bot.username}, ${CHANNEL_LABELS[bot.channel]}): сообщения от людей не доходят. ${problem}`,
+    bot.id,
+  );
 }
 
 /** `null` — для канала бота нет адаптера, проверять нечем. */
@@ -101,6 +119,9 @@ async function handleFailure(
   bot: BotRow,
   failure: Extract<ConnectionCheck, { ok: false }>,
 ): Promise<void> {
+  // Проверка шла со старым ключом, а эксперт тем временем его заменил: отказ относится к прежнему ключу, не к боту
+  const [current] = await deps.db.select({ tokenEncrypted: bots.tokenEncrypted }).from(bots).where(eq(bots.id, bot.id));
+  if (!current || current.tokenEncrypted !== bot.tokenEncrypted) return;
   // Токен отозван или приём сообщений занят другим сервисом: подождав, не починится
   if (failure.kind === "invalid_token" || failure.kind === "taken_over") {
     await markBroken(deps, bot, failure);

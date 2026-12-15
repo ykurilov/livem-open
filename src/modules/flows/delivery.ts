@@ -10,7 +10,7 @@ import {
   type SendFailureCause,
   type SendTarget,
 } from "../channels";
-import { BOT_REPAIR_RESEND_WINDOW_DAYS, IMAGE_REFUSED_WARNING, notePhotosNotAllowed, PHOTOS_NOT_ALLOWED_WARNING } from "../channels/outbound";
+import { BOT_REPAIR_RESEND_WINDOW_DAYS, earlierQueuedMessage, IMAGE_REFUSED_WARNING, notePhotosNotAllowed, PHOTOS_NOT_ALLOWED_WARNING } from "../channels/outbound";
 import { outboundMessages } from "../channels/schema";
 import { mediaSentWith } from "../consultant/sent-media";
 import { sentImagePath } from "../images";
@@ -67,6 +67,9 @@ export async function sendTargetOf(
   return { adapter, bot: found.credentials, to: person.externalUserId };
 }
 
+/** Касание ждёт раньше записанное сообщение человеку не меньше этого: оно вот-вот уйдёт. */
+const EARLIER_MESSAGE_WAIT_MS = 5_000;
+
 /**
  * Доставка сообщений, которые сценарий пишет первым (`attach({ deliver })`), через бот человека — сразу, мимо очереди
  * исходящих: исход нужен сценарию в ответ. Карточка ролика уходит следом за текстом, как у обычного ответа. Запись в
@@ -105,6 +108,11 @@ export function createFirstMessageDelivery(deps: FirstMessageDeliveryDependencie
       return { status: "failed" };
     }
 
+    // Касание идёт мимо очереди исходящих: раньше записанное сообщение человеку (ответ, напоминание) уходит первым
+    const idempotencyKey = `flow:${message.messageId}`;
+    const earlier = await earlierQueuedMessage(db, { personId: person.id, botId: person.botId, idempotencyKey });
+    if (earlier) return { status: "retry", afterMs: Math.max(EARLIER_MESSAGE_WAIT_MS, earlier.nextAttemptAt.getTime() - clock.now().getTime()) };
+
     const { video, image } = await mediaSentWith(deps.chatStorage, message.chatId, message.messageId, message.parts);
     const claimed = await claimOutreach(db, clock, {
       botId: person.botId,
@@ -115,7 +123,7 @@ export function createFirstMessageDelivery(deps: FirstMessageDeliveryDependencie
       text: await tagPassageText(db, passage.id, message.text),
       video,
       imagePath: image && sentImagePath(image),
-      idempotencyKey: `flow:${message.messageId}`,
+      idempotencyKey,
     });
     if (claimed.kind === "settled") return claimed.outcome;
     const row = claimed.row;

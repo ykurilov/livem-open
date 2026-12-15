@@ -4,7 +4,7 @@ import type { Clock } from "../platform/clock";
 import type { Database } from "../platform/db";
 import type { JobEnqueuer } from "../platform/queue";
 import { undeliveredMessageJoin, undeliveredText } from "./bookings";
-import { CALL_REMINDER_MINUTES, queueCallNotices, REMINDER_TOO_LATE_MINUTES } from "./notices";
+import { CALL_REMINDER_MINUTES, queueCallNotices, REMINDER_SKIPPED_WITHIN_MINUTES } from "./notices";
 import { callBookings, callNotices } from "./schema";
 
 const MINUTE_MS = 60_000;
@@ -41,7 +41,7 @@ export async function recoverCallBookingWork(deps: { db: Database; queue: JobEnq
         isNull(callBookings.reminderSentAt),
         gt(callBookings.startsAt, now),
         lt(callBookings.startsAt, new Date(overdueBefore.getTime() + CALL_REMINDER_MINUTES * MINUTE_MS)),
-        sql`${callBookings.createdAt} <= ${callBookings.startsAt} - make_interval(mins => ${REMINDER_TOO_LATE_MINUTES})`,
+        sql`${callBookings.createdAt} <= ${callBookings.startsAt} - make_interval(mins => ${REMINDER_SKIPPED_WITHIN_MINUTES})`,
       ),
     )
     .limit(RECOVERY_BATCH);

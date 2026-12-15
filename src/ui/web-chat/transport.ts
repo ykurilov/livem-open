@@ -3,6 +3,8 @@ import { readStorage, removeStorage, writeStorage } from "./browser-storage";
 
 /** Дольше ответа не ждём: повисший запрос (сеть «полуоткрыта») считается сбоем, человеку — ошибка с повтором. */
 export const REQUEST_TIMEOUT_MS = 15_000;
+/** Сообщение с фото на слабой связи загружается долго: 10 МБ при 1 Мбит/с — больше минуты. */
+export const PHOTO_REQUEST_TIMEOUT_MS = 120_000;
 /** Ключ хранилища сайта, где виджет помнит посетителя: сторонние cookie браузеры режут. */
 export const WIDGET_VISITOR_KEY = "livem-chat-visitor";
 
@@ -13,8 +15,15 @@ export type WebChatEntry =
   | { ok: true; pushKey: string | null; voiceTicket: string | null }
   | { ok: false; error: string; retryable: boolean; current?: CurrentChat };
 
-/** `lost` — вход потерян (стёрли cookie или токен): опрос сам не починится. */
-export type WebChatFeed = { kind: "feed"; items: WebChatItem[]; handoff: WebChatHandoffState | null } | { kind: "lost" } | { kind: "failed" };
+/**
+ * `lost` — вход потерян (стёрли cookie или токен): опрос сам не починится. `elsewhere` — идёт разговор другого
+ * лидмагнита, ленты нет; `closed` — этот чат закончен, иначе в него можно вернуться.
+ */
+export type WebChatFeed =
+  | { kind: "feed"; items: WebChatItem[]; handoff: WebChatHandoffState | null }
+  | { kind: "elsewhere"; closed: boolean; current: CurrentChat }
+  | { kind: "lost" }
+  | { kind: "failed" };
 
 export type WebChatSent = { ok: true; item: WebChatItem | null } | { ok: false; status: number | null; error: string | null; current?: CurrentChat };
 
@@ -72,10 +81,30 @@ async function postMessage(url: string, message: OutgoingMessage, extra: Record<
     body = JSON.stringify({ text: message.text, clientId: message.clientId, ...extra });
     sendHeaders["content-type"] = "application/json";
   }
-  const response = await fetch(url, { method: "POST", headers: sendHeaders, body, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) }).catch(() => null);
+  const response = await fetchWithin(message.photo ? PHOTO_REQUEST_TIMEOUT_MS : REQUEST_TIMEOUT_MS, url, { method: "POST", headers: sendHeaders, body });
   const answer = (await response?.json().catch(() => null)) as { item?: WebChatItem | null; error?: string; current?: CurrentChat } | null;
   if (response?.ok) return { ok: true, item: answer?.item ?? null };
   return { ok: false, status: response?.status ?? null, error: answer?.error ?? null, ...(answer?.current && { current: answer.current }) };
+}
+
+/** Запрос со сроком; не успел или сеть упала — `null`. */
+async function fetchWithin(timeoutMs: number, url: string, init: RequestInit): Promise<Response | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Ответ ленты: 409 с `current` — идёт разговор другого лидмагнита. */
+async function otherChatFeed(response: Response | null): Promise<WebChatFeed | null> {
+  if (response?.status !== 409) return null;
+  const body = (await response.json().catch(() => null)) as { current?: CurrentChat; closed?: boolean } | null;
+  return body?.current ? { kind: "elsewhere", closed: body.closed === true, current: body.current } : null;
 }
 
 function timeZone(): string | null {
@@ -86,15 +115,33 @@ function timeZone(): string | null {
   }
 }
 
-/** Страница `/c/<код>` на адресе приложения: посетитель — по cookie. `resume` — код входа веб-приложения с экрана «Домой». */
-export function pageTransport(code: string, takeResume: () => string | null, onResumed: () => void): WebChatTransport {
+/**
+ * Что страница взяла из своего адреса при входе: код входа веб-приложения, признак «открыта нажатием на уведомление» и
+ * «открыта значком с экрана „Домой“».
+ */
+export interface PageAddress {
+  resume: string | null;
+  fromNotification: boolean;
+  fromHomeScreen: boolean;
+}
+
+/**
+ * Страница `/c/<код>` на адресе приложения: посетитель — по cookie. `takeAddress` читает и чистит адрес; `resume` — код
+ * входа веб-приложения с экрана «Домой».
+ */
+export function pageTransport(code: string, takeAddress: () => PageAddress, onResumed: () => void): WebChatTransport {
+  // Адрес чистится при первом входе, а признак нужен и повтору входа после сбоя сети
+  let fromNotification = false;
   return {
     ...rememberedEntry(async () => {
-      const resume = takeResume();
+      const address = takeAddress();
+      fromNotification ||= address.fromNotification;
+      const { resume, fromHomeScreen } = address;
       const response = await fetch("/api/web-chat/session", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ code, resume, timeZone: timeZone() }),
+        // Открыта нажатием на уведомление (`NOTIFICATION_PARAM`) или значком: законченная программа по ним заново не начинается
+        body: JSON.stringify({ code, resume, timeZone: timeZone(), fromNotification, fromHomeScreen }),
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       }).catch(() => null);
       const body = (await response?.json().catch(() => null)) as { pushKey?: string | null; error?: string; current?: CurrentChat } | null;
@@ -107,6 +154,8 @@ export function pageTransport(code: string, takeResume: () => string | null, onR
       const query = new URLSearchParams({ code, ...(since && { since }) });
       const response = await fetch(`/api/web-chat/messages?${query}`, { cache: "no-store", signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) }).catch(() => null);
       if (response?.status === 401) return { kind: "lost" };
+      const other = await otherChatFeed(response);
+      if (other) return other;
       const body = response?.ok ? ((await response.json().catch(() => null)) as { items?: WebChatItem[]; handoff?: WebChatHandoffState | null } | null) : null;
       return body?.items ? { kind: "feed", items: body.items, handoff: body.handoff ?? null } : { kind: "failed" };
     },
@@ -122,15 +171,15 @@ export interface ChatApiTransport extends WebChatTransport {
 }
 
 /**
- * Публичный API v1 на чужом сайте: посетитель — по токену из хранилища сайта, заголовком `Authorization`.
+ * Публичный API v1 на чужом сайте: посетитель — по токену заголовком `Authorization`. Токен живёт в памяти транспорта:
+ * хранилище сайта только возвращает посетителя после перезагрузки. Так вкладки, вошедшие одновременно, не путают
+ * посетителей, а без хранилища (запрещено в браузере) вход всё равно работает.
  * `onRefused` — сайт не из списка разрешённых или чат не найден: причина для консоли сайта.
  */
 export function chatApiTransport({ origin, code, onRefused }: { origin: string; code: string; onRefused?: (error: string) => void }): ChatApiTransport {
   const base = `${origin}/api/v1/chats/${encodeURIComponent(code)}`;
-  const authorization = (): Record<string, string> => {
-    const token = readStorage(WIDGET_VISITOR_KEY);
-    return token ? { authorization: `Bearer ${token}` } : {};
-  };
+  let token = readStorage(WIDGET_VISITOR_KEY);
+  const authorization = (): Record<string, string> => (token ? { authorization: `Bearer ${token}` } : {});
   const refused = (status: number | undefined, error: string | undefined) => {
     if ((status === 403 || status === 404) && error) onRefused?.(error);
   };
@@ -152,7 +201,10 @@ export function chatApiTransport({ origin, code, onRefused }: { origin: string; 
       }).catch(() => null);
       const body = (await response?.json().catch(() => null)) as { token?: string; voiceTicket?: string | null; error?: string; current?: CurrentChat } | null;
       // Токен приходит и при сбое начала: повтор будет тем же посетителем
-      if (body?.token) writeStorage(WIDGET_VISITOR_KEY, body.token);
+      if (body?.token) {
+        token = body.token;
+        writeStorage(WIDGET_VISITOR_KEY, body.token);
+      }
       if (!response?.ok) {
         refused(response?.status, body?.error);
         const retryable = response?.status !== 404 && response?.status !== 403;
@@ -164,9 +216,13 @@ export function chatApiTransport({ origin, code, onRefused }: { origin: string; 
       const query = since ? `?${new URLSearchParams({ since })}` : "";
       const response = await fetch(`${base}/messages${query}`, { headers: authorization(), cache: "no-store", signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) }).catch(() => null);
       if (response?.status === 401) {
-        removeStorage(WIDGET_VISITOR_KEY);
+        // Другая вкладка могла уже войти новым посетителем — его токен не трогаем
+        if (token && readStorage(WIDGET_VISITOR_KEY) === token) removeStorage(WIDGET_VISITOR_KEY);
+        token = null;
         return { kind: "lost" };
       }
+      const other = await otherChatFeed(response);
+      if (other) return other;
       const body = response?.ok ? ((await response.json().catch(() => null)) as { messages?: WebChatItem[]; handoff?: WebChatHandoffState | null } | null) : null;
       return body?.messages ? { kind: "feed", items: body.messages, handoff: body.handoff ?? null } : { kind: "failed" };
     },

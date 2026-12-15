@@ -69,12 +69,23 @@ type FlowTabComponent = typeof import("./flow-tab").FlowTab;
 let loadedFlowTab: FlowTabComponent | null = null;
 const loadFlowTab = () => import("./flow-tab").then((module) => (loadedFlowTab = module.FlowTab));
 
-function useFlowTab(needed: boolean): FlowTabComponent | null {
+// Код доски не скачался (связь, или после выкладки старый файл уже убран с сервера): один повтор по кнопке, второй отказ —
+// страница перезагружается и берёт свежую сборку
+function useFlowTab(needed: boolean): { FlowTab: FlowTabComponent | null; loadFailed: boolean; retryLoad(): void } {
   const [FlowTab, setFlowTab] = useState(() => loadedFlowTab);
+  const [attempts, setAttempts] = useState(0);
+  const [loadFailed, setLoadFailed] = useState(false);
   useEffect(() => {
     if (FlowTab) return;
     let cancelled = false;
-    const load = () => void loadFlowTab().then((component) => !cancelled && setFlowTab(() => component));
+    const load = () =>
+      void loadFlowTab()
+        .then((component) => !cancelled && setFlowTab(() => component))
+        .catch(() => {
+          if (cancelled) return;
+          if (attempts > 0) window.location.reload();
+          else setLoadFailed(true);
+        });
     if (needed) load();
     else if ("requestIdleCallback" in window) {
       const handle = requestIdleCallback(load, { timeout: 3000 });
@@ -92,8 +103,15 @@ function useFlowTab(needed: boolean): FlowTabComponent | null {
     return () => {
       cancelled = true;
     };
-  }, [FlowTab, needed]);
-  return FlowTab;
+  }, [FlowTab, needed, attempts]);
+  return {
+    FlowTab,
+    loadFailed,
+    retryLoad: () => {
+      setLoadFailed(false);
+      setAttempts((count) => count + 1);
+    },
+  };
 }
 
 // Плашки инструментов во всех чатах редактора — с названиями для эксперта, а не со служебными именами
@@ -316,11 +334,15 @@ function AutoreplyButton({ canSend, onReply }: { canSend: boolean; onReply(text:
 /** Просьба одинакова при каждом нажатии: правки конструктор читает сам, а текст в истории остаётся прежним. */
 const ANSWER_CORRECTIONS_REQUEST = "Разбери правки ответов консультанта.";
 
-/** Просьба разобрать правки, заказанная извне чата конструктора: уходит, как только конструктор может принять сообщение. */
+/**
+ * Просьба разобрать правки, заказанная извне чата конструктора: уходит, как только конструктор может принять сообщение
+ * и нет несохранённой правки, которую его ответ затёр бы.
+ */
 function QueuedCorrectionsRequest({ composer, onSent }: { composer: ComposerHelper; onSent(): void }) {
   const latest = useRef({ composer, onSent });
   latest.current = { composer, onSent };
-  const { canSend } = composer;
+  const blockedBecause = useContext(ConstructorSendBlock);
+  const canSend = composer.canSend && blockedBecause === null;
   useEffect(() => {
     if (!canSend) return;
     latest.current.composer.send(ANSWER_CORRECTIONS_REQUEST);
@@ -338,22 +360,28 @@ const correctionsComposerActions = (count: number, queued: boolean, onQueuedSent
     return (
       <div className="app-composer-actions" data-actions="constructor">
         {queued ? <QueuedCorrectionsRequest composer={composer} onSent={onQueuedSent} /> : null}
-        {count > 0 ? (
-          <Button
-            variant="secondary"
-            size="sm"
-            disabled={!composer.canSend}
-            onClick={() => composer.send(ANSWER_CORRECTIONS_REQUEST)}
-            aria-label={`Разобрать правки (${count})`}
-            title="Разобрать правки ответов консультанта"
-          >
-            <ListChecksIcon aria-hidden />
-            <span className="composer-action__label">Разобрать правки</span>({count})
-          </Button>
-        ) : null}
+        {count > 0 ? <AnswerCorrectionsButton composer={composer} count={count} /> : null}
       </div>
     );
   };
+
+/** Кнопка просьбы разобрать правки: закрыта, как и поле конструктора, пока есть несохранённая правка. */
+function AnswerCorrectionsButton({ composer, count }: { composer: ComposerHelper; count: number }) {
+  const blockedBecause = useContext(ConstructorSendBlock);
+  return (
+    <Button
+      variant="secondary"
+      size="sm"
+      disabled={!composer.canSend || blockedBecause !== null}
+      onClick={() => composer.send(ANSWER_CORRECTIONS_REQUEST)}
+      aria-label={`Разобрать правки (${count})`}
+      title={blockedBecause ?? "Разобрать правки ответов консультанта"}
+    >
+      <ListChecksIcon aria-hidden />
+      <span className="composer-action__label">Разобрать правки</span>({count})
+    </Button>
+  );
+}
 
 const constructorSkin: ChatSkin & ChatListSkin = {
   ...oduvanchikSkin,
@@ -454,7 +482,7 @@ export function Editor({
   const testClientState = useMemo(() => ({ leadMagnetId, description: testClient, saved: setTestClient }), [leadMagnetId, testClient]);
     // Доске нужно всё окно: кабинет сворачивает меню и убирает поля, шапка страницы ужимается
   const boardFull = tab === "flow";
-  const FlowTab = useFlowTab(boardFull);
+  const { FlowTab, loadFailed: boardLoadFailed, retryLoad: retryBoardLoad } = useFlowTab(boardFull);
   useBoardLayout(boardFull);
   // Несохранённая правка «Настроек»: доска сохраняет её вместе со сценарием, чтобы ни одна вкладка не ждала другую
   const [settingsEdit, setSettingsEdit] = useState<LeadMagnetSettings | null>(null);
@@ -618,6 +646,7 @@ export function Editor({
     startReopen(async () => {
       previewChanges.current++;
       setReopenError(null);
+      setNextDayError(null);
       try {
         const { error } = await reopenPreviewAction(leadMagnetId);
         if (error) setReopenError(error);
@@ -641,9 +670,10 @@ export function Editor({
     if (next === "preview" && tab !== "preview") setPreviewFeed((current) => ({ ...current, version: current.version + 1 }));
     setTab(next);
   };
-  const canGoToNextDay = preview.day !== null && preview.days !== null && preview.day < preview.days;
+  // В завершённом разговоре, который агент продолжит, напоминаний и дней впереди нет: перемотка к ним только отказала бы
+  const canGoToNextDay = preview.day !== null && preview.days !== null && preview.day < preview.days && !preview.finished;
   const previewClock: PreviewClock = {
-    rewind: { onRewind: rewind, onNextReminder: nextReminder, onNextDay: canGoToNextDay ? nextDay : null },
+    rewind: { onRewind: rewind, onNextReminder: preview.finished ? null : nextReminder, onNextDay: canGoToNextDay ? nextDay : null },
     shifting: shiftingDay,
   };
 
@@ -666,6 +696,8 @@ export function Editor({
     startRestart(async () => {
       previewChanges.current++;
       setRestartError(null);
+      // Ошибка промотки относилась к прежнему разговору
+      setNextDayError(null);
       try {
         await restartPreviewAction(leadMagnetId);
         setReopenError(null);
@@ -830,7 +862,17 @@ export function Editor({
                   onPreviewRestarted={() => {
                     router.refresh();
                   }}
+                  onPreviewChanged={() => {
+                    previewChanges.current++;
+                  }}
                 />
+              ) : boardLoadFailed ? (
+                <div role="alert" className="flex flex-1 flex-col items-center justify-center gap-3 text-[var(--yk-text-secondary)]">
+                  Доска не загрузилась. Проверьте связь и попробуйте ещё раз.
+                  <Button size="sm" variant="secondary" onClick={retryBoardLoad}>
+                    Повторить
+                  </Button>
+                </div>
               ) : (
                 <div role="status" className="flex flex-1 items-center justify-center text-[var(--yk-text-secondary)]">
                   Загружаю доску…

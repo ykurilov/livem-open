@@ -1,5 +1,7 @@
 // Список сайтов, где работает виджет лидмагнита. Чистые правила: разбор того, что эксперт вписал, и сверка с `Origin`.
 
+import { getPublicSuffix } from "tldts";
+
 const MASK_PREFIX = "*.";
 const LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 
@@ -12,7 +14,8 @@ export interface SiteList {
 
 /**
  * Список из поля кабинета: по строке или через запятую. Адрес страницы, протокол, порт и заглавные убираются — остаётся
- * домен; русские домены — в punycode. Маска `*.example.ru` — только поддомены и не шире домена второго уровня.
+ * домен; русские домены — в punycode. Маска `*.example.ru` — только поддомены и не на общий суффикс (`*.co.uk`, `*.github.io`):
+ * такая открыла бы виджет чужим сайтам.
  */
 export function parseSiteList(text: string): SiteList {
   const sites = new Set<string>();
@@ -32,7 +35,8 @@ export function siteAllowed(sites: readonly string[], origin: string | null | un
   if (sites.length === 0) return true;
   const host = originHost(origin);
   if (!host) return false;
-  return sites.some((site) => (site.startsWith(MASK_PREFIX) ? host.endsWith(site.slice(1)) : host === site));
+  // Маску на общий суффикс, сохранённую до запрета, не учитываем
+  return sites.some((site) => (site.startsWith(MASK_PREFIX) ? normalizeSite(site) === site && host.endsWith(site.slice(1)) : host === site));
 }
 
 function normalizeSite(entry: string): string | null {
@@ -40,7 +44,7 @@ function normalizeSite(entry: string): string | null {
   const mask = lower.startsWith(MASK_PREFIX);
   const host = hostOf(mask ? lower.slice(MASK_PREFIX.length) : lower.replace(/^[a-z][a-z0-9+.-]*:\/\//, ""));
   if (!host) return null;
-  if (mask && host.split(".").length < 2) return null;
+  if (mask && (host.split(".").length < 2 || getPublicSuffix(host, { allowPrivateDomains: true }) === host)) return null;
   return mask ? `${MASK_PREFIX}${host}` : host;
 }
 

@@ -146,6 +146,29 @@ describe("перехват webhook", () => {
   });
 });
 
+describe("сообщения от людей не доходят", () => {
+  const PROBLEM = "Telegram не может передать нам сообщения (ждут 4): Connection timed out";
+  const incomingAlerts = () => sentAlerts.filter((alert) => alert.text.includes("не доходят"));
+
+  it("бот отвечает, а приём сломан: бот «работает» (отправка идёт), но тревога одна и с причиной", async () => {
+    const bot = await addBot();
+    const check = vi.spyOn(channel, "checkConnection").mockResolvedValue({ ok: true, incomingProblem: PROBLEM });
+    await runCheck();
+    await runCheck();
+    expect(await statusOf(bot.id)).toEqual({ status: "ok", statusError: null });
+    expect(incomingAlerts()).toHaveLength(1);
+    expect(incomingAlerts()[0]?.text).toContain("Живой лидмагнит");
+    expect(incomingAlerts()[0]?.text).toContain("Connection timed out");
+
+    // Приём починили — тревога снята; сломался снова — новая тревога
+    check.mockResolvedValue({ ok: true });
+    await runCheck();
+    check.mockResolvedValue({ ok: true, incomingProblem: PROBLEM });
+    await runCheck();
+    expect(incomingAlerts()).toHaveLength(2);
+  });
+});
+
 describe("расписание", () => {
   it("проверка ботов идёт раз в 10 минут", () => {
     expect(BOT_HEALTH_CRON).toBe("*/10 * * * *");
@@ -317,6 +340,26 @@ describe("временные сбои проверки (сеть, прокси)"
     expect(await statusOf(bot.id)).toEqual({ status: "error", statusError: "Unauthorized" });
     expect(botAlerts()).toHaveLength(1);
   });
+
+  it("запоздалая проверка старым ключом не делает починенного бота сломанным и не шлёт ложную тревогу", async () => {
+    const bot = await addBot();
+    let finishCheck!: () => void;
+    const held = new Promise<void>((resolve) => (finishCheck = resolve));
+    // Проверка идёт со старым ключом и висит; пока она висит, эксперт заменил ключ, и бот снова «работает»
+    channel.checkConnection = async () => {
+      await held;
+      return { ok: false, kind: "invalid_token", error: "Unauthorized" };
+    };
+    const running = checkAllBots(deps);
+    await database.db
+      .update(bots)
+      .set({ tokenEncrypted: cipher.encrypt("fake-new-token") })
+      .where(eq(bots.id, bot.id));
+    finishCheck();
+    await running;
+    expect(await statusOf(bot.id)).toEqual({ status: "ok", statusError: null });
+    expect(botAlerts()).toHaveLength(0);
+  });
 });
 
 describe("постоянный сбой отправки в outbound-send", () => {
@@ -378,13 +421,28 @@ describe("постоянный сбой отправки в outbound-send", () =
     expect(sentAlerts).toEqual([]);
   });
 
-  it("сообщение не ушло, а проверка бота дала временный сбой: бот остаётся «работает», сбой идёт в общий счёт", async () => {
+  it("сообщение не ушло, а проверка бота дала временный сбой: бот остаётся «работает», в счёт плановых проверок не идёт", async () => {
     const bot = await addBot();
     channel.breakConnection("502 Bad Gateway", "temporary");
     await failPermanently(bot, "Internal Server Error");
     expect(await statusOf(bot.id)).toEqual({ status: "ok", statusError: null });
-    expect(await failuresOf(bot.id)).toBe(1);
+    expect(await failuresOf(bot.id)).toBe(0);
     expect(sentAlerts).toEqual([]);
+  });
+
+  it("короткий обрыв связи: много неудачных отправок за минуты не делают бота сломанным, три плановые проверки — делают (аудит 20, Q)", async () => {
+    const bot = await addBot();
+    channel.breakConnection("502 Bad Gateway", "temporary");
+    for (let attempt = 0; attempt < TEMPORARY_FAILURES_BEFORE_ERROR + 2; attempt += 1) {
+      await failPermanently(bot, "Internal Server Error");
+      clock.advance(30_000);
+    }
+    expect(await statusOf(bot.id)).toEqual({ status: "ok", statusError: null });
+    expect(botAlerts()).toEqual([]);
+
+    for (let check = 0; check < TEMPORARY_FAILURES_BEFORE_ERROR; check += 1) await runCheck();
+    expect(await statusOf(bot.id)).toEqual({ status: "error", statusError: "502 Bad Gateway" });
+    expect(botAlerts()).toHaveLength(1);
   });
 
   it("бота уже нет в базе — тихо, без падения", async () => {

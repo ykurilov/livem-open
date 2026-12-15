@@ -261,11 +261,12 @@ export async function congratulatePurchase(deps: PurchaseDependencies & { writer
   // Проверка и запись — одна транзакция под замком прохождения, как у реакции на заказ: пока писал, поздравил ответ
   // хода на `payment_check` или обработан возврат — не пишем; записали — отметка там же
   const recorded = await deps.db.transaction(async (tx) => {
-    await tx.select({ id: passages.id }).from(passages).where(eq(passages.id, passageId)).for("update");
-    if ((await congratulationWitnessed(tx, deps.clock, passageId)) || !(await stillPurchased(tx, passageId))) return null;
+    // Человек — по записи под замком: пока модель писала, карточки могли склеить
+    const [fresh] = await tx.select({ personId: passages.personId }).from(passages).where(eq(passages.id, passageId)).for("update");
+    if (!fresh || (await congratulationWitnessed(tx, deps.clock, passageId)) || !(await stillPurchased(tx, passageId))) return null;
     const message = await recordOutbound(tx, deps.clock, {
-      botId: target.botId,
-      personId: target.personId,
+      botId: await currentBotOf(tx, fresh.personId, target.botId),
+      personId: fresh.personId,
       kind: "outreach",
       passageId,
       text,
@@ -281,6 +282,12 @@ export async function congratulatePurchase(deps: PurchaseDependencies & { writer
   });
   // Задача отправки — после фиксации; не поставилась — запись подберёт подмётчик исходящих (`requeueStuckOutbound`)
   if (recorded?.created) await scheduleOutboundSend(deps.queue, recorded.id);
+}
+
+/** Бот человека на момент записи сообщения: пока модель писала, человек мог перейти в мессенджер. */
+async function currentBotOf(db: DatabaseExecutor, personId: string, fallback: string): Promise<string> {
+  const [person] = await db.select({ botId: people.botId }).from(people).where(eq(people.id, personId));
+  return person?.botId ?? fallback;
 }
 
 /** Покупка в силе: отметка стоит и оплаченный заказ без возврата есть. */
@@ -388,14 +395,22 @@ export async function remindPayment(deps: PurchaseDependencies & { writer: First
     // обработана оплата — не напоминаем; записали — отметка «ушло» там же
     recorded = await deps.db.transaction(async (tx) => {
       const [fresh] = await tx
-        .select({ purchasedAt: passages.purchasedAt, sentAt: passages.paymentReminderSentAt })
+        .select({
+          personId: passages.personId,
+          purchasedAt: passages.purchasedAt,
+          sentAt: passages.paymentReminderSentAt,
+          saleAnswer: passages.saleAnswer,
+          summary: passages.summary,
+        })
         .from(passages)
         .where(eq(passages.id, passageId))
         .for("update");
-      if (!fresh || fresh.sentAt || fresh.purchasedAt || (await hasEverPaid(tx, passageId))) return null;
+      // Пока писал, человек мог твёрдо отказаться или закончить разговор отказом
+      const declined = fresh?.saleAnswer?.firm || fresh?.summary?.outcome === "declined";
+      if (!fresh || fresh.sentAt || fresh.purchasedAt || declined || (await hasEverPaid(tx, passageId))) return null;
       const message = await recordOutbound(tx, deps.clock, {
-        botId: target.botId,
-        personId: target.personId,
+        botId: await currentBotOf(tx, fresh.personId, target.botId),
+        personId: fresh.personId,
         kind: "outreach",
         passageId,
         text,

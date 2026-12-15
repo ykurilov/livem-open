@@ -10,6 +10,8 @@ export interface TelegramRequest {
 export interface TelegramReply {
   status: number;
   body: unknown;
+  /** Связь оборвалась посреди тела ответа: заголовки со статусом пришли, тело — нет. */
+  bodyBreaks?: boolean;
 }
 
 const ok = (result: unknown): TelegramReply => ({ status: 200, body: { ok: true, result } });
@@ -34,6 +36,13 @@ export const telegramError = (status: number, description: string, parameters?: 
 
 /** Ответ `getWebhookInfo`: бот подключён к сервису по этому адресу (пустой — вебхука нет). */
 export const webhookInfo = (url: string): TelegramReply => ok({ url, has_custom_certificate: false, pending_update_count: 0 });
+
+/** Статус пришёл, а тело ответа оборвалось (обрыв связи с прокси после отправки заголовков). */
+export const brokenBody = (status = 200): TelegramReply => ({ status, body: "", bodyBreaks: true });
+
+/** Ответ `getWebhookInfo` нашего адреса со сбоем доставки: время последней ошибки (секунды) и сколько ждут. */
+export const webhookFailing = (url: string, lastErrorDate: number, pendingUpdateCount: number, message = "Connection timed out"): TelegramReply =>
+  ok({ url, has_custom_certificate: false, pending_update_count: pendingUpdateCount, last_error_date: lastErrorDate, last_error_message: message });
 
 /** Ответ Telegram, когда бота уже читает другая программа через `getUpdates`. */
 export const getUpdatesConflict = (): TelegramReply =>
@@ -89,6 +98,15 @@ export class FakeTelegramApi {
     if (scripted instanceof Error) throw scripted;
     const reply = scripted ?? DEFAULT_REPLIES[method]?.();
     if (!reply) throw new Error(`Подделка Telegram не знает метод ${method}`);
+    if (reply.bodyBreaks) {
+      const broken = new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('{"ok":tr'));
+          controller.error(new TypeError("terminated", { cause: Object.assign(new Error("other side closed"), { code: "UND_ERR_SOCKET" }) }));
+        },
+      });
+      return new Response(broken, { status: reply.status, headers: { "content-type": "application/json" } });
+    }
     const text = typeof reply.body === "string" ? reply.body : JSON.stringify(reply.body);
     return new Response(text, { status: reply.status, headers: { "content-type": "application/json" } });
   };

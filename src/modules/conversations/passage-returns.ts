@@ -7,7 +7,7 @@ import { passageReturns, passages, type PassageReturnKind } from "./schema";
 const UNIT_MS = { min: 60_000, h: 60 * 60_000, d: 24 * 60 * 60_000 } as const;
 const DEFAULT_REMIND_MS = 3 * UNIT_MS.d;
 /** Короче любой «Напоминать»: сообщения подряд снимок не читают. */
-const SHORTEST_REMIND_MS = UNIT_MS.d;
+const SHORTEST_REMIND_MS = UNIT_MS.h;
 
 const durationMs = (duration: FlowDuration) => duration.amount * UNIT_MS[duration.unit];
 

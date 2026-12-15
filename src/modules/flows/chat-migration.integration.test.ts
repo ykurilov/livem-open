@@ -84,6 +84,21 @@ async function publishVersion2(): Promise<string> {
   return (await publishLeadMagnet(kit.db, lead.leadMagnetId)).snapshotId;
 }
 
+/** Вторая версия: «Доработка» осталась, но стала конечной — выходов из неё нет, «Сборка» ведёт в неё только по finish_dialog. */
+async function publishVersionWithPolishEnding(): Promise<string> {
+  const current = (await getLeadMagnet(kit.db, lead.leadMagnetId))!;
+  const flow = current.draft.flow;
+  const finish = flow.anyState.exits[0]!;
+  const states = flow.states.map((state) => {
+    if (state.id === "polish") return { ...state, exits: [] };
+    if (state.id !== "build") return state;
+    const exits = state.exits.map((exit) => (exit.to === "polish" ? { ...exit, to: "sale" } : exit));
+    return { ...state, exits: [...exits, { ...finish, id: "build_ends", to: "polish" }] };
+  }) as AgentFlow["states"];
+  await saveDraft(kit.db, lead.leadMagnetId, { ...current.draft, flow: { ...flow, states } }, "manual");
+  return (await publishLeadMagnet(kit.db, lead.leadMagnetId)).snapshotId;
+}
+
 const flowChat = async (chatId: string) =>
   (await database.pool.query("select version_id, state_id, ended_at from agent_chat.flow_chats where chat_id = $1", [chatId])).rows[0];
 const passageOf = async (person: string) => (await kit.passagesOf(person))[0]!;
@@ -198,6 +213,48 @@ describe("перевод идущих разговоров на новую ве�
     expect(kit.textsTo(person).at(-1)).toBe(DEFAULT_CONSULTANT_REPLY);
   });
 
+  /** Разговор начат `days` дней назад: дни программы SDK считает от начала чата. */
+  async function startedDaysAgo(person: string, days: number) {
+    await database.pool.query("update app.passages set started_at = started_at - make_interval(days => $2) where id = $1", [(await passageOf(person)).id, days]);
+  }
+
+  it("переход на версию с программой: план предупреждает, у скольких людей срок программы уже вышел", async () => {
+    await startedDaysAgo(await startPerson(), 5);
+    await startPerson();
+    const current = (await getLeadMagnet(kit.db, lead.leadMagnetId))!;
+    const withProgram = { ...current.draft, program: newProgramSettings(3) };
+    const programFlow = leadMagnetToFlow(withProgram, await getFields(kit.db, withProgram.fieldIds));
+    await saveDraft(kit.db, lead.leadMagnetId, { ...withProgram, flow: programFlow }, "manual");
+    await publishLeadMagnet(kit.db, lead.leadMagnetId);
+
+    expect(await planChatMigration(kit.db, lead.leadMagnetId)).toMatchObject({ total: 2, termEnded: 1 });
+  });
+
+  it("программа сократилась с семи дней до трёх: предупреждение о вышедшем сроке считает и тех, у кого срок был", async () => {
+    const publishWithProgram = async (days: number) => {
+      const current = (await getLeadMagnet(kit.db, lead.leadMagnetId))!;
+      const withProgram = { ...current.draft, program: newProgramSettings(days) };
+      const programFlow = leadMagnetToFlow(withProgram, await getFields(kit.db, withProgram.fieldIds));
+      await saveDraft(kit.db, lead.leadMagnetId, { ...withProgram, flow: programFlow }, "manual");
+      await publishLeadMagnet(kit.db, lead.leadMagnetId);
+    };
+    await publishWithProgram(7);
+    const early = await startPerson();
+    await startedDaysAgo(early, 5);
+    // В программе день старта хранится в самом прохождении
+    await database.pool.query("update app.passages set program_start_date = program_start_date - 5 where id = $1", [(await passageOf(early)).id]);
+    await startPerson();
+    await publishWithProgram(3);
+
+    expect(await planChatMigration(kit.db, lead.leadMagnetId, kit.clock.now())).toMatchObject({ total: 2, termEnded: 1 });
+  });
+
+  it("новая версия без программы — предупреждения о сроке нет", async () => {
+    await startedDaysAgo(await startPerson(), 5);
+    await publishVersion2();
+    expect(await planChatMigration(kit.db, lead.leadMagnetId)).toMatchObject({ total: 1, termEnded: 0 });
+  });
+
   it("закрытые разговоры и тестовые чаты «Проверки» не трогает", async () => {
     const live = await startPerson();
     const closed = await startPerson();
@@ -291,6 +348,31 @@ describe("перевод идущих разговоров на новую ве�
     expect(jobs).toEqual([]);
     expect(await flowChat((await passageOf(a)).chatId)).toMatchObject({ version_id: lead.snapshotId });
     expect(await passageOf(a)).toMatchObject({ snapshotId: lead.snapshotId });
+  });
+
+  it("нода стала конечной: карточка просит выбрать, куда отправить людей, и перевод отправляет их туда, а не в конец разговора", async () => {
+    const person = await startPerson({ toPolish: true });
+    const v2 = await publishVersionWithPolishEnding();
+
+    const plan = await planChatMigration(kit.db, lead.leadMagnetId);
+    expect(plan!.groups).toEqual([expect.objectContaining({ stateId: "polish", inNewVersion: false, endsInNewVersion: true, suggestedTo: "sale" })]);
+    expect(plan!.targets.map((target) => target.id)).not.toContain("polish");
+
+    // Карты нет — всё равно не в конечную ноду, а по подсказке
+    expect(await migrate()).toMatchObject({ chats: 1, toVersionId: v2 });
+    expect(await passageOf(person)).toMatchObject({ snapshotId: v2, currentStageId: "sale" });
+    await apply(v2);
+    expect(await flowChat((await passageOf(person)).chatId)).toMatchObject({ version_id: v2, state_id: "sale", ended_at: null });
+  });
+
+  it("нода стала конечной: выбор эксперта из карты доходит до SDK", async () => {
+    const person = await startPerson({ toPolish: true });
+    const v2 = await publishVersionWithPolishEnding();
+    expect(await migrate({ polish: "build" })).toMatchObject({ chats: 1 });
+    expect(await apply(v2)).toEqual({ moved: 1 });
+    expect(await flowChat((await passageOf(person)).chatId)).toMatchObject({ version_id: v2, state_id: "build", ended_at: null });
+    await say(person, "Продолжим?");
+    expect((await passageOf(person)).status).toBe("active");
   });
 
   it("неопубликованный лидмагнит и нода не из новой версии в карте — понятная ошибка", async () => {

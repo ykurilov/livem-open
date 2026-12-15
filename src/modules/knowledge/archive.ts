@@ -12,6 +12,8 @@ export type KnowledgeBaseWithText = KnowledgeBase & { content: string };
 export interface KnowledgeUser {
   id: string;
   name: string;
+  /** Есть в опубликованной версии: консультант в живых разговорах берёт базы только оттуда, а прикреплённая лишь в черновике до публикации не работает. */
+  inPublished: boolean;
 }
 
 export type KnowledgeBaseListItem = KnowledgeBase & { usedBy: KnowledgeUser[] };
@@ -53,7 +55,7 @@ async function fileFields(file: KnowledgeFile | KnowledgeFileText) {
  * Лидмагниты (черновик или опубликованная версия) и id баз, прикреплённых в них. `sets` — базы черновика и опубликованной
  * версии порознь: консультант получает базы одной версии, и предел действует на каждую отдельно.
  */
-async function attachments(db: DatabaseExecutor): Promise<Array<KnowledgeUser & { knowledgeIds: string[]; sets: string[][] }>> {
+async function attachments(db: DatabaseExecutor): Promise<Array<{ id: string; name: string; knowledgeIds: string[]; publishedIds: string[]; sets: string[][] }>> {
   const published = alias(leadMagnetVersions, "published");
   const rows = await db
     .select({ id: leadMagnets.id, draft: leadMagnets.draft, published: published.settings })
@@ -61,7 +63,7 @@ async function attachments(db: DatabaseExecutor): Promise<Array<KnowledgeUser & 
     .leftJoin(published, eq(published.id, leadMagnets.publishedSnapshotId));
   return rows.map((row) => {
     const sets = [row.draft.knowledgeIds ?? [], ...(row.published ? [row.published.knowledgeIds ?? []] : [])];
-    return { id: row.id, name: row.draft.name, knowledgeIds: [...new Set(sets.flat())], sets };
+    return { id: row.id, name: row.draft.name, knowledgeIds: [...new Set(sets.flat())], publishedIds: row.published?.knowledgeIds ?? [], sets };
   });
 }
 
@@ -73,7 +75,7 @@ export async function listKnowledgeBases(db: DatabaseExecutor): Promise<Knowledg
   ]);
   return bases.map((base) => ({
     ...base,
-    usedBy: leads.filter((lead) => lead.knowledgeIds.includes(base.id)).map(({ id, name }) => ({ id, name })),
+    usedBy: leads.filter((lead) => lead.knowledgeIds.includes(base.id)).map(({ id, name, publishedIds }) => ({ id, name, inPublished: publishedIds.includes(base.id) })),
   }));
 }
 

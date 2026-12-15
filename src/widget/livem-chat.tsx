@@ -7,8 +7,11 @@ import { chatApiTransport, type ChatAbout, type ChatApiTransport } from "@/ui/we
 import { useWebChat } from "@/ui/web-chat/use-web-chat";
 import { WebChatView } from "@/ui/web-chat/web-chat-view";
 import type { WidgetMode, WidgetPosition } from "./embed-code";
+import { renewingVoiceInput } from "./voice-ticket";
 
 const DRAFT_KEY = "livem-chat-draft:";
+/** Настройки чата не загрузились из-за сбоя: через сколько спросить снова. */
+const ABOUT_RETRY_MS = 30_000;
 
 /**
  * Виджет лидмагнита на сайте: кнопка в углу с окном чата или блок в секции. Ходит в публичный API приложения (`origin`).
@@ -18,6 +21,7 @@ const DRAFT_KEY = "livem-chat-draft:";
 export function LivemChat({ origin, code, mode, position }: { origin: string; code: string; mode: WidgetMode; position: WidgetPosition }) {
   const transport = useMemo(() => chatApiTransport({ origin, code, onRefused: (error) => console.warn(`Виджет лидмагнита: ${error}`) }), [origin, code]);
   const [about, setAbout] = useState<ChatAbout | null>(null);
+  const [aboutAttempt, setAboutAttempt] = useState(0);
   const [open, setOpen] = useState(false);
   const [started, setStarted] = useState(false);
   const inlineRef = useRef<HTMLDivElement>(null);
@@ -28,7 +32,15 @@ export function LivemChat({ origin, code, mode, position }: { origin: string; co
     return () => {
       stopped = true;
     };
-  }, [transport]);
+  }, [transport, aboutAttempt]);
+
+  // Сбой загрузки настроек временный: без повтора виджет остался бы без названия, фото и микрофона до перезагрузки
+  const aboutFailed = about !== null && !about.ok && !about.refused;
+  useEffect(() => {
+    if (!aboutFailed) return;
+    const timer = setTimeout(() => setAboutAttempt((value) => value + 1), ABOUT_RETRY_MS);
+    return () => clearTimeout(timer);
+  }, [aboutFailed, aboutAttempt]);
 
   // Блок начинает разговор, когда впервые показался на экране
   useEffect(() => {
@@ -64,6 +76,7 @@ export function LivemChat({ origin, code, mode, position }: { origin: string; co
     );
 
   const toggle = () => {
+    if (!open && aboutFailed) setAboutAttempt((value) => value + 1);
     setStarted(true);
     setOpen((current) => !current);
   };
@@ -99,12 +112,19 @@ function ChatSession({
 }) {
   const chat = useWebChat({ transport });
   const ticket = chat.entry?.voiceTicket ?? null;
-  // Голос — через ретранслятор приложения: WebSocket заголовков не шлёт, посетителя узнаёт билет из входа
+  // Голос — через ретранслятор приложения: WebSocket заголовков не шлёт, посетителя узнаёт билет из входа.
+  // Билет истёк или отвергнут — новый берётся повторным входом
   const voice = useMemo(() => {
     if (!ticket || !about.ok || !about.voice) return null;
-    const relayUrl = `${origin.replace(/^http/, "ws")}/api/voice/stream?${new URLSearchParams({ ticket })}`;
-    return { input: createVoiceInput({ api: `${origin}/api/voice`, mode: "relay", relayUrl }), chatId: webChatVoiceChatId(code) };
-  }, [ticket, about, origin, code]);
+    const make = (current: string) =>
+      createVoiceInput({ api: `${origin}/api/voice`, mode: "relay", relayUrl: `${origin.replace(/^http/, "ws")}/api/voice/stream?${new URLSearchParams({ ticket: current })}` });
+    const renew = async () => {
+      transport.forgetEntry();
+      const entered = await transport.enter();
+      return entered.ok ? entered.voiceTicket : null;
+    };
+    return { input: renewingVoiceInput({ ticket, make, renew }), chatId: webChatVoiceChatId(code) };
+  }, [ticket, about, origin, code, transport]);
 
   return (
     <WebChatView
@@ -114,6 +134,8 @@ function ChatSession({
       voice={voice}
       photos={about.ok && about.photos}
       headingLevel={headingLevel}
+      currentChatHref={(current) => `${origin}/c/${encodeURIComponent(current)}`}
+      currentChatNewTab
       headerAside={onClose ? <Button type="button" size="sm" variant="ghost" icon={XIcon} aria-label="Закрыть чат" onClick={onClose} /> : undefined}
     />
   );

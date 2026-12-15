@@ -179,6 +179,25 @@ describe("подъём лимита в настройках", () => {
     expect(kit.calls).toHaveLength(1);
   });
 
+  it("разговор, продолжающийся после конца, тоже отпускается сразу", async () => {
+    const lead = await kit.publish({ returnAfterProgram: "continue" });
+    await kit.send(person, `/start ${lead.code}`, { startCode: lead.code });
+    await kit.drain();
+    const [started] = await kit.passagesOf(person);
+    await database.pool.query("update app.passages set status = 'term_ended', ended_at = $2 where id = $1", [started!.id, kit.clock.now()]);
+    kit.clock.advance(60 * 60_000);
+    await exhaustDailyLimit();
+    await say("Вопрос после конца");
+    expect(kit.calls).toHaveLength(0);
+    expect((await kit.passagesOf(person))[0]).toMatchObject({ status: "term_ended", returnedAfterEndAt: expect.any(Date), dailyLimitPausedAt: expect.any(Date) });
+
+    await save("5");
+    await kit.runDue();
+    expect(kit.calls).toHaveLength(1);
+    expect(kit.calls[0]!.lastUserText).toContain("Вопрос после конца");
+    expect(kit.textsTo(person).at(-1)).toBe(DEFAULT_CONSULTANT_REPLY);
+  });
+
   it("ждали несколько человек — ход сразу получает каждый", async () => {
     const waiting = [];
     for (let index = 0; index < 3; index++) {

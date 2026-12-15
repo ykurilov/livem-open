@@ -35,7 +35,8 @@ const isObject = (value: unknown): value is Json => typeof value === "object" &&
 
 /**
  * «Дни и время» с умолчаниями программы: касания (без них программа брала бы частые касания сценария «15 мин, 1 ч» заново
- * каждое утро) и потолок по дням программы. Заданное не перекрывается.
+ * каждое утро) и потолок по дням программы. Заданное не перекрывается: график по дням подставляется, только если нет ни его, ни `maxPerDay`
+ * (в SDK график главнее, и подставленный перебил бы потолок в день).
  */
 export function scheduleWithDefaults(schedule: unknown): unknown {
   if (!isObject(schedule)) return schedule;
@@ -43,7 +44,10 @@ export function scheduleWithDefaults(schedule: unknown): unknown {
   return {
     ...schedule,
     nudges: schedule.nudges ?? PROGRAM_NUDGES,
-    firstMessages: { ...firstMessages, maxPerDayByDay: firstMessages.maxPerDayByDay ?? PROGRAM_FIRST_MESSAGES_BY_DAY },
+    firstMessages:
+      firstMessages.maxPerDay === undefined && firstMessages.maxPerDayByDay === undefined
+        ? { ...firstMessages, maxPerDayByDay: PROGRAM_FIRST_MESSAGES_BY_DAY }
+        : firstMessages,
   };
 }
 

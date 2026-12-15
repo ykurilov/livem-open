@@ -248,3 +248,26 @@ test("«Клиент для проверки»: шестерёнка в «Про
   await gear.click();
   await expect(dialog.getByRole("textbox", { name: "Кто клиент" })).toHaveValue("Студентка, денег мало, сомневается");
 });
+
+test("несохранённое «Кто клиент» не стирается, когда описание поправили шестерёнкой в «Проверке»", async ({ page }) => {
+  test.setTimeout(120_000);
+  const lead = await leadWithDraft("Лидмагнит с несохранённым клиентом");
+  await page.goto(`/lead-magnets/${lead.id}`);
+  const conversation = await openConversation(page);
+  const gear = conversation.getByRole("button", { name: "Клиент для проверки" });
+  await expect(gear).toBeVisible({ timeout: 30_000 });
+
+  await consultantMode(page);
+  const brief = conversation.getByRole("textbox", { name: "Кто клиент" });
+  await brief.fill("Набранное здесь и ещё не начатое");
+
+  await clientMode(page);
+  await gear.click();
+  const dialog = page.getByRole("dialog", { name: "Клиент для проверки" });
+  await dialog.getByRole("textbox", { name: "Кто клиент" }).fill("Врач на пенсии, пишет с телефона");
+  await dialog.getByRole("button", { name: "Сохранить" }).click();
+  await expect(dialog).toBeHidden({ timeout: 30_000 });
+
+  await consultantMode(page);
+  await expect(brief).toHaveValue("Набранное здесь и ещё не начатое");
+});

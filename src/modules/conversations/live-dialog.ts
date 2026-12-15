@@ -24,7 +24,9 @@ import {
 } from "../spending";
 import { congratulatePurchase, remindPayment } from "../purchases/reactions";
 import { continueInMessenger, offerMessengerHandoff } from "../messenger-handoff/handoff";
+import { applyCallBookingEffects, recoverCallBookingEffects, type CallBookingEffectSteps } from "../booking/effects";
 import { createCallBookingPort } from "../booking/port";
+import type { CallBookingRow } from "../booking/schema";
 import { queueCallNotices, scheduleCallReminder, sendCallNotice, sendCallReminder } from "../booking/notices";
 import { CALL_BOOKED_EVENT, enabledCallBooking } from "../booking/setting";
 import { getVersion } from "../lead-magnets";
@@ -34,7 +36,7 @@ import { createPassageConversationStore } from "./passage-store";
 import { routeInboundMessage } from "./router";
 import type { SenlerApi } from "../senler";
 import { chatOwnerOf, passages } from "./schema";
-import { sweepStuckWork } from "./sweep";
+import { STUCK_AFTER_MS, sweepStuckWork } from "./sweep";
 import { releaseBurstTurn, reserveBurstTurn, runPassageTurn, settleUnattendedTurn, type TurnSpending } from "./turn";
 import { acceptWebhook, type WebhookResponse } from "./webhook";
 
@@ -162,17 +164,8 @@ export function createLiveDialog(deps: LiveDialogDependencies): LiveDialog {
           meetingLink: (snapshot && enabledCallBooking(snapshot.settings)?.meetingLink) || null,
         };
       },
-      // Запись уже в базе: уведомление, напоминание и событие сценария доводятся каждое само — сбой одного не глушит другие
-      async onChange(change, chat) {
-        const steps = [
-          () => queueCallNotices({ db, queue: deps.queue, clock }, change),
-          () => scheduleCallReminder({ queue: deps.queue, clock }, change.booking),
-          ...(change.kind === "booked" ? [() => flow.signal({ ...chat, name: CALL_BOOKED_EVENT, data: {}, wakeAgent: false })] : []),
-        ];
-        const failures: unknown[] = [];
-        for (const step of steps) await step().catch((error: unknown) => failures.push(error));
-        if (failures.length > 0) throw new AggregateError(failures, failures.map((error) => (error instanceof Error ? error.message : String(error))).join("; "));
-      },
+      // Запись уже в базе: уведомление, напоминание и событие сценария доводятся каждое само, недоделанное — подмётчиком
+      onChange: (change, chat) => applyCallBookingEffects(db, change, callBookingEffects(async () => chat)),
     }),
     expertHandover: createExpertHandoverPort({ db, queue: deps.queue, clock }),
     ...(deps.chatImages && { attachments: deps.chatImages }),
@@ -213,6 +206,26 @@ export function createLiveDialog(deps: LiveDialogDependencies): LiveDialog {
     onPermanentFailure: (message, error) => reportSendFailure(botHealth, message.botId, error),
   };
 
+  function callBookingEffects(chatOf: (booking: CallBookingRow) => Promise<{ ownerId: string; chatId: string } | null>): CallBookingEffectSteps {
+    return {
+      notices: (change) => queueCallNotices({ db, queue: deps.queue, clock }, change),
+      reminder: (change) => scheduleCallReminder({ queue: deps.queue, clock }, change.booking),
+      async event(change) {
+        const chat = await chatOf(change.booking);
+        if (chat) await flow.signal({ ...chat, name: CALL_BOOKED_EVENT, data: {}, wakeAgent: false });
+      },
+    };
+  }
+
+  async function chatOfBooking(booking: CallBookingRow): Promise<{ ownerId: string; chatId: string } | null> {
+    if (!booking.passageId) return null;
+    const [passage] = await db
+      .select({ chatId: passages.chatId, personId: passages.personId, chatOwnerId: passages.chatOwnerId })
+      .from(passages)
+      .where(eq(passages.id, booking.passageId));
+    return passage ? { ownerId: chatOwnerOf(passage), chatId: passage.chatId } : null;
+  }
+
   async function activeChatOf(personId: string): Promise<{ ownerId: string; chatId: string } | null> {
     const [active] = await db
       .select({ chatId: passages.chatId, personId: passages.personId, chatOwnerId: passages.chatOwnerId })
@@ -227,7 +240,10 @@ export function createLiveDialog(deps: LiveDialogDependencies): LiveDialog {
     routeInbound: (id) => routeInboundMessage({ ...deps, consultant, flow }, id),
     runTurn: (passageId) => runPassageTurn(turnDeps, passageId),
     sendOutbound: (id) => sendOutbound(outbound, id),
-    sweepStuck: () => sweepStuckWork(deps),
+    async sweepStuck() {
+      await sweepStuckWork({ ...deps, isEmergencyStopped });
+      await recoverCallBookingEffects(deps, new Date(clock.now().getTime() - STUCK_AFTER_MS), callBookingEffects(chatOfBooking));
+    },
     checkBudget: () => checkBudget(deps),
     async migrateChats(input) {
       await applyChatMigration({ db, flow }, input);
@@ -241,7 +257,7 @@ export function createLiveDialog(deps: LiveDialogDependencies): LiveDialog {
     settled: () => consultant.settled(),
     flush: (options) => consultant.flush(options),
     congratulatePurchase: (passageId) => congratulatePurchase({ db, queue: deps.queue, clock, writer: consultant }, passageId),
-    continueInMessenger: (handoffId) => continueInMessenger({ db, queue: deps.queue, clock, writer: consultant, flow }, handoffId),
+    continueInMessenger: (handoffId) => continueInMessenger({ db, queue: deps.queue, clock, writer: consultant, flow, isEmergencyStopped }, handoffId),
     remindPayment: (passageId) => remindPayment({ db, queue: deps.queue, clock, writer: consultant }, passageId),
     sendCallNotice: (noticeId) => sendCallNotice({ db, cipher: deps.cipher, adapters: deps.adapters, clock }, noticeId),
     remindCall: (bookingId) => sendCallReminder({ db, queue: deps.queue, clock }, bookingId),

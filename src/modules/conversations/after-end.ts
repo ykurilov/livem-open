@@ -1,9 +1,9 @@
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, or, type SQL } from "drizzle-orm";
 import { leadMagnetVersions } from "../lead-magnets/schema";
 import type { DatabaseExecutor } from "../platform/db";
 import { noteReturnAfterEnd } from "./passage-returns";
 import { passages, type PassageStatus } from "./schema";
-import { afterStartOver } from "./start-over";
+import { passagesAfterStartOver } from "./start-over";
 
 /** Конец, после которого агент может продолжить разговор: согласие (и предел сообщений) или срок программы. */
 export const CONTINUABLE_END_STATUSES: readonly PassageStatus[] = ["completed", "term_ended"];
@@ -14,6 +14,19 @@ export const CONTINUABLE_END_STATUSES: readonly PassageStatus[] = ["completed", 
  */
 export function continuesAfterEnd(passage: { status: PassageStatus; returnedAfterEndAt: Date | null }): boolean {
   return CONTINUABLE_END_STATUSES.includes(passage.status) && passage.returnedAfterEndAt !== null;
+}
+
+/** Разговор идёт: прохождение активно или продолжается после своего конца. */
+export function conversationGoesOn(passage: { status: PassageStatus; returnedAfterEndAt: Date | null }): boolean {
+  return passage.status === "active" || continuesAfterEnd(passage);
+}
+
+/** То же правило в SQL: прохождение активно или продолжается после своего конца. */
+export function conversationGoesOnSql(): SQL {
+  return or(
+    eq(passages.status, "active"),
+    and(inArray(passages.status, [...CONTINUABLE_END_STATUSES]), isNotNull(passages.returnedAfterEndAt)),
+  )!;
 }
 
 /** Снимок лидмагнита велит продолжить разговор с вернувшимся («Агент продолжит разговор»). */
@@ -34,7 +47,7 @@ export async function continuableOfLeadMagnet(
     .select({ id: passages.id, status: passages.status, settings: leadMagnetVersions.settings })
     .from(passages)
     .innerJoin(leadMagnetVersions, eq(leadMagnetVersions.id, passages.snapshotId))
-    .where(afterStartOver(passages.startedAt, person.conversationsResetAt, and(eq(passages.personId, person.id), eq(passages.leadMagnetId, leadMagnetId))))
+    .where(passagesAfterStartOver(person.conversationsResetAt, and(eq(passages.personId, person.id), eq(passages.leadMagnetId, leadMagnetId))))
     .orderBy(desc(passages.startedAt))
     .limit(1);
   return last && CONTINUABLE_END_STATUSES.includes(last.status) && snapshotContinues(last.settings) ? { id: last.id } : null;

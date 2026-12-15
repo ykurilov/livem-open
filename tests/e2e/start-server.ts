@@ -1,7 +1,9 @@
 // Сервер для сквозных проверок: пустая база с миграциями, сервер приложения в режиме разработки, подставной Soniox и работник очереди с подставными моделью и мессенджером.
 // Страницы собираются заранее: иначе первая сборка страницы в одном тесте перезагружает вкладку соседнего.
 import { execFileSync, spawn } from "node:child_process";
+import { readdirSync } from "node:fs";
 import { request as httpRequest } from "node:http";
+import { basename, dirname, sep } from "node:path";
 import { Pool } from "pg";
 import { Agent, fetch as undiciFetch } from "undici";
 import { seal } from "@/auth/core/cookie-seal";
@@ -66,7 +68,7 @@ async function warmUp(): Promise<void> {
   };
   const headers = { cookie: `auth_session=${await seal(session, E2E_COOKIE_SECRET)}` };
   const missing = "00000000-0000-0000-0000-000000000000";
-  const pages = ["/", "/bots", "/settings", "/people", "/people/sources", `/people/${missing}`, "/fields", "/videos", "/images", "/inbox", "/knowledge", "/no-such-page", "/mailings", "/mailings/new", `/mailings/${missing}`, `/lead-magnets/${missing}`, `/lead-magnets/${missing}/publish`, `/bots/${missing}`, "/api/preview/models", "/api/constructor/models", "/api/role-swap/models", "/api/images/missing", `/api/inbox/images/in/${missing}`, "/c/missing", "/c/missing/manifest.webmanifest", "/api/web-chat/messages", `/api/web-chat/images/${missing}`, "/docs/api", "/api/v1/chats/missing", "/api/v1/chats/missing/messages", `/api/v1/images/${missing}`];
+  const pages = [...cabinetPages(missing), "/", "/bots", "/settings", "/people", "/people/sources", `/people/${missing}`, "/fields", "/videos", "/images", "/inbox", "/knowledge", "/no-such-page", "/mailings", "/mailings/new", `/mailings/${missing}`, `/lead-magnets/${missing}`, `/lead-magnets/${missing}/publish`, `/bots/${missing}`, "/api/preview/models", "/api/constructor/models", "/api/role-swap/models", "/api/images/missing", `/api/inbox/images/in/${missing}`, "/c/missing", "/c/missing/manifest.webmanifest", "/api/web-chat/messages", `/api/web-chat/images/${missing}`, "/docs/api", "/api/v1/chats/missing", "/api/v1/chats/missing/messages", `/api/v1/images/${missing}`];
   const posts = [`/api/webhooks/telegram/${missing}`, "/api/web-chat/session", "/api/web-chat/away", "/api/web-chat/push", "/api/v1/chats/missing/session", "/api/v1/chats/missing/messages"];
   // «/knowledge» и «/no-such-page» (своя страница «не найдено») тоже: иначе их первая сборка посреди прогона перезагружает вкладки соседних тестов
   // Страницы независимы: собираются одновременно
@@ -84,6 +86,21 @@ async function warmUp(): Promise<void> {
 }
 
 const ERROR_PAGE_BUILD_MS = 10_000;
+
+/**
+ * Все страницы приложения по папкам `src/app`: страница, которой нет в прогреве, собирается при первом заходе теста, и
+ * эта сборка перезагружает вкладки соседних тестов (так «Созвоны» роняли публикацию из карточки).
+ */
+function cabinetPages(missing: string): string[] {
+  const pages = readdirSync("src/app", { recursive: true, encoding: "utf8" }).filter((file) => basename(file) === "page.tsx");
+  return pages.map((file) => {
+    const segments = dirname(file)
+      .split(sep)
+      .filter((segment) => segment !== "." && !/^\(.+\)$/.test(segment))
+      .map((segment) => (/^\[.+\]$/.test(segment) ? missing : segment));
+    return `/${segments.join("/")}`;
+  });
+}
 
 /**
  * Запрос, оборванный посреди тела (`Error: aborted`): так браузер бросает запрос, когда тест закрывает вкладку. Сервер

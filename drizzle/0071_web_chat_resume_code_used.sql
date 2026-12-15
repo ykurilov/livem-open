@@ -1,0 +1,1 @@
+ALTER TABLE "app"."web_chat_visitors" ADD COLUMN "resume_code_used_at" timestamp with time zone;

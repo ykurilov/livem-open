@@ -346,7 +346,9 @@ export async function saveExpertEdit(
   return db.transaction(async (tx) => {
     const lead = await lockLeadMagnet(tx, leadMagnetId);
     const overwroteNewerDraft = lead.draftVersionId !== edit.expectedVersionId;
-    const version = await saveEditBesideConstructor(tx, lead, edit.settings, "manual", overwroteNewerDraft ? [OVERWRITE_NOTE] : []);
+    // Заготовки правятся своей доской и конструктором: форма настроек их не знает и не должна затирать свежие
+    const settings = { ...edit.settings, salesCards: lead.draft.salesCards };
+    const version = await saveEditBesideConstructor(tx, lead, settings, "manual", overwroteNewerDraft ? [OVERWRITE_NOTE] : []);
     return { version, overwroteNewerDraft };
   });
 }

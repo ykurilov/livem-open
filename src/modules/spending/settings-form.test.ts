@@ -50,6 +50,7 @@ describe("форма настроек денег", () => {
     [{ monthlyBudgetUsd: "0.001" }, /бюджет/i],
     [{ privacyPolicyUrl: "example.com" }, /политик/i],
     [{ privacyPolicyUrl: "javascript:alert(1)" }, /политик/i],
+    [{ privacyPolicyUrl: "http://example.com/privacy" }, /политик/i],
     [{ alertChatId: "мой чат" }, /тревог/i],
   ])("ошибка с понятным текстом: %o", (change, error) => {
     const parsed = parseSpendingSettings(form({ ...filled, ...change }));

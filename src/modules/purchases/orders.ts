@@ -1,4 +1,6 @@
 import { and, desc, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
+import { PAYMENT_REMINDER_PAID, PURCHASE_CONGRATULATION_REFUNDED } from "../channels/outbound";
+import { outboundMessages } from "../channels/schema";
 import { passages } from "../conversations/schema";
 import { getVersion } from "../lead-magnets";
 import { leadMagnetVersions } from "../lead-magnets/schema";
@@ -7,6 +9,7 @@ import type { Clock } from "../platform/clock";
 import type { Database, DatabaseExecutor } from "../platform/db";
 import { orderKindOf, type OrderNotice } from "./getcourse";
 import { productLinksOf } from "./outgoing";
+import { paymentReminderKey, purchaseCongratulationKey } from "./outreach-keys";
 import { PREVIEW_MEDIUM } from "./preview-code";
 import { productOrders, type OrderMatch, type ProductOrder } from "./schema";
 
@@ -233,6 +236,17 @@ export async function noteCongratulationDelivered(db: DatabaseExecutor, input: {
     .where(and(eq(passages.id, input.passageId), isNull(passages.purchaseCongratulatedAt), eq(passages.purchaseCongratulationTurnId, input.turnId)));
 }
 
+/**
+ * Ответ хода собрало приложение (ответ из `finish_dialog` и прощание): слов модели с поздравлением в нём нет.
+ * Поздравит запасная задача `purchase-congratulate` — ход её больше не держит.
+ */
+export async function leaveCongratulationToFallback(db: DatabaseExecutor, input: { passageId: string; turnId: string }): Promise<void> {
+  await db
+    .update(passages)
+    .set({ purchaseCongratulationTurnId: null })
+    .where(and(eq(passages.id, input.passageId), isNull(passages.purchaseCongratulatedAt), eq(passages.purchaseCongratulationTurnId, input.turnId)));
+}
+
 /** Отметить покупку у прохождения: один раз; итог, если записан, — «согласился» (купил). Возвращает, впервые ли. */
 export async function markPurchased(db: DatabaseExecutor, passageId: string, at: Date): Promise<boolean> {
   const marked = await db
@@ -243,13 +257,36 @@ export async function markPurchased(db: DatabaseExecutor, passageId: string, at:
     })
     .where(and(eq(passages.id, passageId), isNull(passages.purchasedAt)))
     .returning({ id: passages.id });
-  return marked.length > 0;
+  if (marked.length === 0) return false;
+  // Напоминание об оплате, которое ещё не ушло (в очереди или ждёт починки бота), после оплаты не нужно
+  await db
+    .update(outboundMessages)
+    .set({ status: "failed", error: PAYMENT_REMINDER_PAID, awaitsBotRepair: false })
+    .where(
+      and(
+        eq(outboundMessages.idempotencyKey, paymentReminderKey(passageId)),
+        or(inArray(outboundMessages.status, ["queued", "awaiting_repair"]), and(eq(outboundMessages.status, "failed"), eq(outboundMessages.awaitsBotRepair, true))),
+      ),
+    );
+  return true;
 }
 
-/** Возврат: покупка снята, если других оплаченных заказов без возврата нет. Поздравление уже было — оно не повторится. */
+/**
+ * Возврат: покупка снята, если других оплаченных заказов без возврата нет. Поздравление уже было — оно не повторится;
+ * ещё не ушло (пауза мессенджера, починка бота) — снимается.
+ */
 export async function unmarkPurchased(db: DatabaseExecutor, passageId: string): Promise<void> {
   if (await hasPaidOrder(db, passageId)) return;
   await db.update(passages).set({ purchasedAt: null }).where(eq(passages.id, passageId));
+  await db
+    .update(outboundMessages)
+    .set({ status: "failed", error: PURCHASE_CONGRATULATION_REFUNDED, awaitsBotRepair: false })
+    .where(
+      and(
+        eq(outboundMessages.idempotencyKey, purchaseCongratulationKey(passageId)),
+        or(inArray(outboundMessages.status, ["queued", "awaiting_repair"]), and(eq(outboundMessages.status, "failed"), eq(outboundMessages.awaitsBotRepair, true))),
+      ),
+    );
 }
 
 /** Платил ли человек по этому прохождению хоть раз, включая заказы с возвратом. */

@@ -21,17 +21,20 @@ export interface MigrationGroupView {
   stateTitle: string;
   chats: number;
   inNewVersion: boolean;
+  endsInNewVersion: boolean;
   suggestedTo: string;
 }
 
 export interface ChatMigrationView {
   total: number;
   pending: number;
+  /** У скольких из них срок программы новой версии уже вышел. */
+  termEnded: number;
   groups: MigrationGroupView[];
   targets: Array<{ id: string; title: string }>;
 }
 
-/** Ноды прежних версий, которых нет в новой: по одной строке выбора на ноду, сколько бы версий её ни было. */
+/** Ноды прежних версий, которых нет в новой или где она кончает разговор: по одной строке выбора на ноду, сколько бы версий её ни было. */
 function removedStates(groups: MigrationGroupView[]) {
   const removed = new Map<string, { stateId: string; stateTitle: string; chats: number; suggestedTo: string }>();
   for (const group of groups) {
@@ -43,7 +46,7 @@ function removedStates(groups: MigrationGroupView[]) {
   return [...removed.values()];
 }
 
-/** «Разговоры на прежних версиях»: сколько и где, куда отправить людей из удалённых нод, перевод с подтверждением. Переводить некого — ничего. */
+/** «Разговоры на прежних версиях»: сколько и где, куда отправить людей из удалённых и ставших конечными нод, перевод с подтверждением. Переводить некого — ничего. */
 export function ChatMigrationCard({ leadMagnetId, view }: { leadMagnetId: string; view: ChatMigrationView }) {
   const removed = removedStates(view.groups);
   const [map, setMap] = useState<Record<string, string>>(() => Object.fromEntries(removed.map((state) => [state.stateId, state.suggestedTo])));
@@ -81,13 +84,17 @@ export function ChatMigrationCard({ leadMagnetId, view }: { leadMagnetId: string
               {view.groups.map((group) => (
                 <li key={`${group.versionId}:${group.stateId}`}>
                   {severalVersions ? `${versionText(group.versionAt)}: ` : ""}«{group.stateTitle}» — {chatsText(group.chats)}
-                  {group.inNewVersion ? null : <span className="text-[var(--yk-muted)]"> · этой ноды в новой версии нет</span>}
+                  {group.inNewVersion ? null : (
+                    <span className="text-[var(--yk-muted)]">
+                      {group.endsInNewVersion ? " · в новой версии здесь разговор заканчивается" : " · этой ноды в новой версии нет"}
+                    </span>
+                  )}
                 </li>
               ))}
             </ul>
             {removed.length > 0 ? (
               <div className="flex max-w-xl flex-col gap-2">
-                <span className="text-[length:var(--yk-text-small-size)] font-semibold">Куда отправить людей из нод, которых больше нет</span>
+                <span className="text-[length:var(--yk-text-small-size)] font-semibold">Куда отправить людей из нод, которых больше нет или где разговор теперь заканчивается</span>
                 {removed.map((state) => (
                   <label key={state.stateId} className="flex flex-col gap-1 text-[length:var(--yk-text-small-size)]">
                     <span>
@@ -102,6 +109,11 @@ export function ChatMigrationCard({ leadMagnetId, view }: { leadMagnetId: string
                   </label>
                 ))}
               </div>
+            ) : null}
+            {view.termEnded > 0 ? (
+              <Alert variant="warm" title={`Срок программы уже вышел: ${chatsText(view.termEnded)}`}>
+                В новой версии есть программа, а дни считаются от начала разговора. После перевода эти разговоры закончатся.
+              </Alert>
             ) : null}
             <div>
               <Button type="button" onClick={() => setConfirming(true)}>
@@ -132,7 +144,8 @@ export function ChatMigrationCard({ leadMagnetId, view }: { leadMagnetId: string
 
             <p className="app-muted mb-4">
               Люди продолжат с той же ноды по новым правилам.
-              {removed.length > 0 ? " Из нод, которых больше нет, — туда, куда вы выбрали." : ""}
+              {removed.length > 0 ? " Из нод, которых больше нет или где разговор теперь заканчивается, — туда, куда вы выбрали." : ""}
+              {view.termEnded > 0 ? ` Срок программы уже вышел: ${chatsText(view.termEnded)} закончатся сразу.` : ""}
             </p>
 
           <div className="app-dialog-actions">

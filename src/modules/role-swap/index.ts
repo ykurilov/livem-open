@@ -8,6 +8,7 @@ export {
   reopenConversation,
   setReview,
   startConversation,
+  startConversationUndoably,
 } from "./conversations";
 export type { RoleSwapConversation, StartConversationInput } from "./conversations";
 export type { RoleSwapAnswerMark, RoleSwapFinishedReason, RoleSwapReview, RoleSwapStatus } from "./schema";

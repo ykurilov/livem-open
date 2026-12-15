@@ -1,5 +1,6 @@
 import { primaryKey, text, timestamp, uuid } from "drizzle-orm/pg-core";
 import { bots } from "../channels/schema";
+import { passages } from "../conversations/schema";
 import { leadMagnets } from "../lead-magnets/schema";
 import { appSchema } from "../platform/app-schema";
 
@@ -48,3 +49,16 @@ export const senlerAddedSubscribers = appSchema.table(
   },
   (table) => [primaryKey({ columns: [table.botId, table.vkUserId, table.groupId] })],
 );
+
+/**
+ * Попытка добавить пришедшего по ссылке в Senler: куда (группа на момент прихода) и когда поставлена. Повторы очереди и
+ * подметальщик ведут отсчёт от неё, а не от старта прохождения (веб-чат мог начаться давно, а в бот человек перешёл
+ * только что) и не подписывают в группу, выбранную экспертом позже: человек пришёл не по ссылке новой группы.
+ */
+export const senlerSubscribeAttempts = appSchema.table("senler_subscribe_attempts", {
+  passageId: uuid("passage_id")
+    .primaryKey()
+    .references(() => passages.id),
+  groupId: text("group_id").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});

@@ -8,6 +8,8 @@ import { inArray, sql } from "drizzle-orm";
 import { recordChatMigration, type ChatMigrationMove } from "../agent-log";
 import type { StageHistoryEntry } from "../consultant/schema";
 import { passages } from "../conversations/schema";
+import { people } from "../people/schema";
+import { programStartDate, termEndsAt } from "../program/calendar";
 import { getLeadMagnet, LeadMagnetNotFoundError, lockLeadMagnet } from "../lead-magnets";
 import { leadMagnetVersions } from "../lead-magnets/schema";
 import type { Database, DatabaseExecutor } from "../platform/db";
@@ -23,7 +25,7 @@ export class ChatMigrationError extends Error {
   }
 }
 
-/** Куда отправить людей из нод, которых в новой версии нет: id прежней ноды → id ноды новой версии. */
+/** Куда отправить людей из нод, которых в новой версии нет или где она кончает разговор: id прежней ноды → id ноды новой версии. */
 export type StateMap = Record<string, string>;
 
 /** Разговоры одной прежней версии в одной ноде. */
@@ -33,8 +35,10 @@ export interface OldVersionGroup {
   stateId: string;
   stateTitle: string;
   chats: number;
-  /** Нода есть и в новой версии: люди продолжат с неё же. */
+  /** Нода есть и в новой версии и не конечная: люди продолжат с неё же. */
   inNewVersion: boolean;
+  /** Нода есть в новой версии, но без выходов: там разговор кончается, людям нужна другая нода. */
+  endsInNewVersion: boolean;
   /** Куда отправить по умолчанию: та же нода или ближайшая по порядку. */
   suggestedTo: string;
 }
@@ -48,6 +52,11 @@ export interface ChatMigrationPlan {
   pending: number;
   /** Ноды новой версии, куда можно отправить людей: все, кроме конечных. */
   targets: Array<{ id: string; title: string }>;
+  /**
+   * Новая версия вводит срок программы, а прежняя шла без него: SDK считает дни от начала чата, и у стольких людей срок
+   * выйдет сразу после перевода — разговор закончится.
+   */
+  termEnded: number;
 }
 
 interface LiveChat {
@@ -60,6 +69,9 @@ interface LiveChat {
   snapshotId: string;
   currentStageId: string | null;
   stageHistory: StageHistoryEntry[];
+  /** Дата дня 1 по поясу человека. */
+  startDate: string;
+  timeZone: string | null;
 }
 
 interface VersionFlow {
@@ -91,10 +103,15 @@ async function liveChatsOffVersion(
     snapshot_id: string;
     current_stage_id: string | null;
     stage_history: StageHistoryEntry[];
+    started_at: Date | string;
+    program_start_date: string | null;
+    time_zone: string | null;
   }>(sql`
-    select p.id as passage_id, p.chat_id, fc.version_id, fc.state_id, p.snapshot_id, p.current_stage_id, p.stage_history
+    select p.id as passage_id, p.chat_id, fc.version_id, fc.state_id, p.snapshot_id, p.current_stage_id, p.stage_history,
+      p.started_at, p.program_start_date, pe.time_zone
     from ${passages} p
     join ${FLOW_CHATS} fc on fc.chat_id = p.chat_id
+    left join ${people} pe on pe.id = p.person_id
     where p.lead_magnet_id = ${input.leadMagnetId}
       and p.status = 'active'
       and fc.flow_id = ${input.leadMagnetId}
@@ -112,6 +129,8 @@ async function liveChatsOffVersion(
     snapshotId: row.snapshot_id,
     currentStageId: row.current_stage_id,
     stageHistory: row.stage_history,
+    startDate: row.program_start_date ?? programStartDate(new Date(row.started_at), row.time_zone),
+    timeZone: row.time_zone,
   }));
 }
 
@@ -127,10 +146,13 @@ async function versionFlows(db: DatabaseExecutor, versionIds: string[]): Promise
 /** Ноды, куда можно отправить людей: нода без выходов — конец разговора, туда не переводят. */
 const targetsOf = (flow: AgentFlow) => flow.states.filter((state) => state.exits.length > 0).map((state) => ({ id: state.id, title: state.title }));
 
-/** Та же нода, если она есть, иначе ближайшая по порядку в прежней версии: сначала следующая, потом предыдущая. */
+/** Люди продолжат с той же ноды: она есть в новой версии и не конечная. */
+const continuesIn = (flow: AgentFlow, stateId: string) => flow.states.some((state) => state.id === stateId && state.exits.length > 0);
+
+/** Та же нода, если с неё можно продолжить, иначе ближайшая по порядку в прежней версии: сначала следующая, потом предыдущая. */
 function suggestedTarget(stateId: string, oldFlow: AgentFlow | null, next: AgentFlow): string {
   const targets = new Set(targetsOf(next).map((state) => state.id));
-  if (next.states.some((state) => state.id === stateId)) return stateId;
+  if (targets.has(stateId)) return stateId;
   const order = oldFlow?.states.map((state) => state.id) ?? [];
   const index = order.indexOf(stateId);
   if (index >= 0) {
@@ -146,9 +168,9 @@ function titleIn(flow: AgentFlow | null | undefined, stateId: string): string | 
   return flow?.states.find((state) => state.id === stateId)?.title;
 }
 
-/** Нода новой версии для разговора: та же, если есть; иначе выбор эксперта; не выбрал — подсказка. */
+/** Нода новой версии для разговора: та же, если с неё можно продолжить; иначе выбор эксперта; не выбрал — подсказка. */
 function targetOf(chat: LiveChat, map: StateMap, oldFlow: AgentFlow | null, next: AgentFlow): string {
-  if (next.states.some((state) => state.id === chat.stateId)) return chat.stateId;
+  if (continuesIn(next, chat.stateId)) return chat.stateId;
   return map[chat.stateId] ?? suggestedTarget(chat.stateId, oldFlow, next);
 }
 
@@ -168,7 +190,8 @@ function groupsOf(chats: LiveChat[], flows: Map<string, VersionFlow>, next: Agen
       stateId: chat.stateId,
       stateTitle: titleIn(old?.flow, chat.stateId) ?? titleIn(next, chat.stateId) ?? chat.stateId,
       chats: 1,
-      inNewVersion: next.states.some((state) => state.id === chat.stateId),
+      inNewVersion: continuesIn(next, chat.stateId),
+      endsInNewVersion: next.states.some((state) => state.id === chat.stateId && state.exits.length === 0),
       suggestedTo: suggestedTarget(chat.stateId, old?.flow ?? null, next),
     });
   }
@@ -182,8 +205,15 @@ async function publishedFlow(db: DatabaseExecutor, snapshotId: string): Promise<
   return { at: next.at, flow: next.flow };
 }
 
+/** Разговоры, у которых срок новой версии к `now` уже вышел: шли без срока или со сроком длиннее (сокращение «7 → 3 дня»). */
+function termEndedCount(chats: LiveChat[], next: AgentFlow, now: Date): number {
+  const days = next.schedule?.lengthDays;
+  if (!days) return 0;
+  return chats.filter((chat) => termEndsAt(chat.startDate, days, chat.timeZone) <= now).length;
+}
+
 /** Сколько идущих разговоров на прежних версиях и в каких нодах. Лидмагнит не опубликован — `null`. */
-export async function planChatMigration(db: DatabaseExecutor, leadMagnetId: string): Promise<ChatMigrationPlan | null> {
+export async function planChatMigration(db: DatabaseExecutor, leadMagnetId: string, now: Date = new Date()): Promise<ChatMigrationPlan | null> {
   const lead = isUuid(leadMagnetId) ? await getLeadMagnet(db, leadMagnetId) : null;
   if (!lead?.publishedSnapshotId) return null;
   const toVersionId = lead.publishedSnapshotId;
@@ -198,6 +228,7 @@ export async function planChatMigration(db: DatabaseExecutor, leadMagnetId: stri
     groups: groupsOf(chats, flows, next.flow),
     pending: all.length - chats.length,
     targets: targetsOf(next.flow),
+    termEnded: termEndedCount(chats, next.flow, now),
   };
 }
 
@@ -218,7 +249,7 @@ export interface MigrateLiveChatsResult {
 
 /**
  * Перевод в наших данных — одной транзакцией: прохождения на опубликованный снимок (отчёт, карточка и «Входящие»
- * показывают новую версию), нода у отправленных из удалённых нод и строка «Лога». Чаты SDK переводит
+ * показывают новую версию), нода у отправленных из удалённых и ставших конечными нод и строка «Лога». Чаты SDK переводит
  * `applyChatMigration` после коммита. Нечего переводить — ни записи, ни строки «Лога».
  */
 export async function migrateLiveChats(db: Database, input: MigrateLiveChatsInput): Promise<MigrateLiveChatsResult> {
@@ -303,7 +334,7 @@ export async function applyChatMigration(
   const flows = await versionFlows(deps.db, chats.map((chat) => chat.versionId));
   const selection = { chatIds: chats.map((chat) => chat.chatId) };
 
-  // SDK требует цель для каждой удалённой ноды, где есть отобранные чаты
+  // SDK требует цель для каждой удалённой ноды, где есть отобранные чаты; из ставших конечными переводит по той же карте
   const targets = new Set(targetsOf(next.flow).map((state) => state.id));
   const map: StateMap = {};
   for (const chat of chats) {
@@ -312,7 +343,7 @@ export async function applyChatMigration(
     if (to !== chat.stateId) map[chat.stateId] ??= to;
   }
   for (const row of await deps.flow.chatsByState(leadMagnetId, { exceptVersionId: toVersionId, ...selection }))
-    if (!next.flow.states.some((state) => state.id === row.stateId)) map[row.stateId] ??= suggestedTarget(row.stateId, null, next.flow);
+    if (!continuesIn(next.flow, row.stateId)) map[row.stateId] ??= suggestedTarget(row.stateId, null, next.flow);
 
   return deps.flow.migrateChats({ flowId: leadMagnetId, toVersionId, map, flow: next.flow, ...selection });
 }

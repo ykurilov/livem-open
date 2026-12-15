@@ -42,6 +42,12 @@ describe("ссылка с подставленным текстом", () => {
     expect(result.link).toBe(`https://appstudio.example.com/?idea=${encodeURIComponent("Квиз. Пять вопросов, конфетти")}&type=quiz`);
   });
 
+  it("непарный суррогат в тексте (обрезанный эмодзи) не роняет сборку ссылки: он заменяется на «�»", () => {
+    const result = buildTextLink(studioLink, { text: `Сделай игру про котов ${"😀".slice(0, 1)} с рыбками`, type: "game" });
+    if (!result.ok) throw new Error(result.error);
+    expect(ideaOf(result.link)).toBe("Сделай игру про котов \uFFFD с рыбками");
+  });
+
   it("без типа параметр type уходит из ссылки; тип не из списка — ошибка со списком", () => {
     const plain = buildTextLink(studioLink, { text: "Трекер воды" });
     expect(plain.ok && plain.link).toBe("https://appstudio.example.com/?idea=%D0%A2%D1%80%D0%B5%D0%BA%D0%B5%D1%80%20%D0%B2%D0%BE%D0%B4%D1%8B");

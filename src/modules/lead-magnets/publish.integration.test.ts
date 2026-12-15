@@ -59,6 +59,23 @@ describe("публикация", () => {
     expect(publication.webLink).toBe(`https://lm.test/c/${published.code}`);
   });
 
+  it("пустое обязательное первое сообщение: публикация отказывает понятной ошибкой, ничего не меняя", async () => {
+    const lead = await createLeadMagnet(database.db, { name: "Без первого сообщения" });
+    const error = await publishWithBots(database.db, lead.id, {}).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(PublishError);
+    expect((error as PublishError).message).toContain("первое сообщение");
+    expect((await getLeadMagnet(database.db, lead.id))?.publishedSnapshotId).toBeNull();
+
+    // Из одних пробелов — тоже пусто
+    const current = (await getLeadMagnet(database.db, lead.id))!;
+    await saveDraft(database.db, lead.id, { ...current.draft, firstMessage: "   " }, "manual");
+    await expect(publishWithBots(database.db, lead.id, {})).rejects.toThrow(PublishError);
+
+    const filled = (await getLeadMagnet(database.db, lead.id))!;
+    await saveDraft(database.db, lead.id, { ...filled.draft, firstMessage: "Привет!" }, "manual");
+    await expect(publishWithBots(database.db, lead.id, {})).resolves.toMatchObject({ code: expect.any(String) });
+  });
+
   it("отвязать всех ботов молча нельзя: без подтверждения ничего не меняется, с подтверждением остаётся веб-страница", async () => {
     const lead = await kit.publish();
     const before = await getLeadMagnet(database.db, lead.leadMagnetId);

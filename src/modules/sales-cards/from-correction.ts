@@ -3,7 +3,7 @@
 import { generateText } from "ai";
 import type { DirectModel } from "../platform/direct-model";
 import type { LeadMagnetSettings } from "../lead-magnets/settings";
-import { SALES_CARD_TITLE_MAX_LENGTH, SALES_CARD_WHEN_MAX_LENGTH, type SalesCardInput } from "./sales-cards";
+import { SALES_CARD_TEXT_MAX_LENGTH, SALES_CARD_TITLE_MAX_LENGTH, SALES_CARD_WHEN_MAX_LENGTH, type SalesCardInput } from "./sales-cards";
 
 /** Что нужно от правки ответа: место в разговоре и текст эксперта. */
 export interface CorrectionForCard {
@@ -62,5 +62,5 @@ export async function cardFromCorrection(input: { direct: DirectModel; settings:
   });
   const suggestion = parseCardSuggestion(result.text) ?? { title: "", when: "" };
   const stageExists = correction.stageId !== null && settings.flow.states.some((state) => state.id === correction.stageId);
-  return { stateId: stageExists ? correction.stageId : null, ...suggestion, text: correction.correctedText, mode: "own_words" };
+  return { stateId: stageExists ? correction.stageId : null, ...suggestion, text: correction.correctedText.slice(0, SALES_CARD_TEXT_MAX_LENGTH).trim(), mode: "own_words" };
 }

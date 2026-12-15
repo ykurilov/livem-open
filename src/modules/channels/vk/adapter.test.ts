@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BotCredentials, ChannelEvent, WebhookRequest } from "../channel";
-import { createVkAdapter, VK_API_VERSION } from "./adapter";
+import { createVkAdapter, forgetVkConfirmationCodes, VK_API_VERSION } from "./adapter";
 import { FakeVkApi, UPLOAD_URL, vkError } from "./fake-vk-api";
 import * as events from "./recorded-events";
 
@@ -22,6 +22,7 @@ let api: FakeVkApi;
 let adapter: ReturnType<typeof createVkAdapter>;
 
 beforeEach(() => {
+  forgetVkConfirmationCodes();
   api = new FakeVkApi();
   adapter = createVkAdapter({ apiBaseUrl: API_BASE, fetch: api.fetch });
 });
@@ -279,6 +280,27 @@ describe("разбор вебхука: подтверждение и секре�
     });
   });
 
+  it("connect берёт код подтверждения заранее: confirmation во время подключения отвечается без запроса к ВК", async () => {
+    await adapter.connect(bot, WEBHOOK_URL);
+    const [code] = api.callsTo("groups.getCallbackConfirmationCode");
+    expect(code?.params).toMatchObject({ group_id: "222333" });
+    // Код берётся до addCallbackServer: ВК шлёт confirmation прямо во время этого вызова
+    const methods = api.requests.map((request) => request.method);
+    expect(methods.indexOf("groups.getCallbackConfirmationCode")).toBeLessThan(methods.indexOf("groups.addCallbackServer"));
+    const before = api.requests.length;
+    const confirming = createVkAdapter({ apiBaseUrl: API_BASE, fetch: api.fetch });
+    expect(await confirming.parseWebhook(webhook(events.confirmation), bot)).toEqual({ kind: "handshake", responseBody: "a1b2c3d4" });
+    expect(api.requests).toHaveLength(before);
+  });
+
+  it("connect не получил код заранее — подключение идёт, confirmation спрашивает код у ВК", async () => {
+    api.replyOnce("groups.getCallbackConfirmationCode", vkError(10, "Internal server error"));
+    await adapter.connect(bot, WEBHOOK_URL);
+    expect(api.callsTo("groups.setCallbackSettings")).toHaveLength(1);
+    expect(await adapter.parseWebhook(webhook(events.confirmation), bot)).toEqual({ kind: "handshake", responseBody: "a1b2c3d4" });
+    expect(api.callsTo("groups.getCallbackConfirmationCode")).toHaveLength(2);
+  });
+
   it("confirmation без поля secret — rejected, к ВК не обращаемся (секрет мы задаём сами при addCallbackServer)", async () => {
     expect(await adapter.parseWebhook(webhook(events.confirmationWithoutSecret), bot)).toEqual({ kind: "rejected" });
     expect(api.requests).toEqual([]);
@@ -351,6 +373,15 @@ describe("разбор вебхука: сообщения", () => {
   it("пришёл только ref_source — код берётся из него", async () => {
     const [event] = await eventsOf(events.startWithRefSourceOnly);
     expect(event).toMatchObject({ startCode: "Zz9Yy8Xx" });
+  });
+
+  it("ссылка с кодом и пустой текст (человек нажал «Начать» по ссылке) — сообщение не теряется: текст «/start», код сохранён", async () => {
+    const withEmptyText = {
+      ...events.startWithRef,
+      object: { ...events.startWithRef.object, message: { ...events.startWithRef.object.message, text: "" } },
+    };
+    const [event] = await eventsOf(withEmptyText);
+    expect(event).toMatchObject({ type: "message", text: "/start", startCode: "Ab3dE5gH" });
   });
 
   it("кнопка «Начать» без кода — текст «/start», startCode нет (как голый /start в Telegram)", async () => {
@@ -572,8 +603,17 @@ describe("отправка", () => {
     });
   });
 
-  it("готовый ответ длиннее 40 знаков: ВК его не примет — сообщение уходит без клавиатуры", async () => {
-    const result = await send("Ответ", { quickReplies: ["Да", "я".repeat(41)] });
+  it("готовый ответ длиннее 40 знаков пропускается один: остальные кнопки остаются", async () => {
+    const result = await send("Ответ", { quickReplies: ["Да", "я".repeat(41), "Пока нет"] });
+    expect(result).toMatchObject({ ok: true });
+    expect(JSON.parse(api.callsTo("messages.send")[0]?.params.keyboard ?? "null")).toEqual({
+      one_time: true,
+      buttons: [[{ action: { type: "text", label: "Да" } }], [{ action: { type: "text", label: "Пока нет" } }]],
+    });
+  });
+
+  it("все готовые ответы длиннее 40 знаков — сообщение уходит без клавиатуры", async () => {
+    const result = await send("Ответ", { quickReplies: ["я".repeat(41)] });
     expect(result).toMatchObject({ ok: true });
     expect(api.callsTo("messages.send")[0]?.params).not.toHaveProperty("keyboard");
   });
@@ -682,6 +722,21 @@ describe("отправка", () => {
       reason: "temporary",
       sentParts: 0,
     });
+  });
+
+  it("ВК ответил 200, а тело оборвалось или не JSON — временный сбой: повтор безопасен (random_id), не «не ушло навсегда»", async () => {
+    api.replyOnce("messages.send", { status: 200, body: "", bodyBreaks: true });
+    expect(await send("x")).toMatchObject({ ok: false, reason: "temporary", sentParts: 0 });
+    api.replyOnce("messages.send", { status: 200, body: "<html>Bad Gateway</html>" });
+    expect(await send("x")).toMatchObject({ ok: false, reason: "temporary", sentParts: 0 });
+  });
+
+  it("сервер загрузки фото ответил 200 без фото или без JSON — temporary, а не permanent", async () => {
+    api.serveFile("https://cdn.test/cover.png", Buffer.from([1]));
+    api.replyToUploadOnce({ status: 200, body: "<html>try later</html>" });
+    expect(await send("x", { imagePath: "https://cdn.test/cover.png" })).toMatchObject({ ok: false, reason: "temporary", sentParts: 0 });
+    api.replyToUploadOnce({ status: 200, body: { server: 1 } });
+    expect(await send("x", { imagePath: "https://cdn.test/cover.png" })).toMatchObject({ ok: false, reason: "temporary", sentParts: 0 });
   });
 
   it.each([

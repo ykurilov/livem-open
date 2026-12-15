@@ -27,6 +27,8 @@ export interface TelegramAdapterConfig {
   fetch?: typeof fetch;
   /** Сколько ждать ответа Telegram, мс. Нужен тестам; по умолчанию 15 секунд. */
   requestTimeoutMs?: number;
+  /** Текущее время, мс: по нему проверка решает, свежая ли ошибка доставки вебхука. */
+  now?: () => number;
 }
 
 const DEFAULT_TELEGRAM_API = "https://api.telegram.org";
@@ -42,6 +44,11 @@ const RATE_PER_SECOND = 25;
 /** Токен от @BotFather: число, двоеточие, набор букв, цифр, «_» и «-». */
 const TOKEN_FORMAT = /^\d+:[\w-]+$/;
 const ALLOWED_UPDATES = ["message", "callback_query", "my_chat_member"];
+/**
+ * Ошибка доставки вебхука свежая, если случилась за это время. Telegram повторяет доставку всё реже, поэтому срок
+ * с запасом больше шага проверки ботов (10 минут).
+ */
+const FRESH_WEBHOOK_ERROR_MS = 30 * 60_000;
 
 const IMAGE_TYPES: Record<string, string> = {
   ".png": "image/png",
@@ -53,12 +60,20 @@ const IMAGE_TYPES: Record<string, string> = {
 
 type ApiOutcome =
   | { ok: true; result: unknown }
-  | { ok: false; status: number; description: string; retryAfterMs?: number };
+  | {
+      ok: false;
+      status: number;
+      description: string;
+      retryAfterMs?: number;
+      /** Telegram ответил успехом (2xx), но тело ответа оборвалось: запрос выполнен, его итог неизвестен. */
+      doneWithoutAnswer?: true;
+    };
 
 export function createTelegramAdapter(config: TelegramAdapterConfig = {}): ChannelAdapter {
   const baseUrl = (config.apiBaseUrl ?? DEFAULT_TELEGRAM_API).replace(/\/+$/, "");
   const request = config.fetch ?? fetch;
   const timeoutMs = config.requestTimeoutMs ?? REQUEST_TIMEOUT_MS;
+  const now = config.now ?? Date.now;
   const proxyHeaders: Record<string, string> = config.proxyToken ? { "x-proxy-token": config.proxyToken } : {};
 
   async function call(token: string, method: string, body: object | FormData = {}): Promise<ApiOutcome> {
@@ -77,8 +92,25 @@ export function createTelegramAdapter(config: TelegramAdapterConfig = {}): Chann
       return { ok: false, status: 0, description: `Не удалось связаться с Telegram: ${reason.replaceAll(token, "***")}` };
     }
 
-    const payload = (await response.json().catch(() => null)) as TelegramResponse | null;
+    let text: string;
+    try {
+      text = await response.text();
+    } catch (error) {
+      // Связь оборвалась посреди ответа — это сбой сети (статус 0), а не отказ Telegram
+      const reason = error instanceof Error ? error.message : String(error);
+      return {
+        ok: false,
+        status: 0,
+        description: `Ответ Telegram оборвался (${response.status}): ${reason.replaceAll(token, "***")}`,
+        ...(response.ok && { doneWithoutAnswer: true as const }),
+      };
+    }
+    const payload = parseJson(text) as TelegramResponse | null;
     if (response.ok && payload?.ok) return { ok: true, result: payload.result };
+    // 200, но тело не JSON (кривой прокси): как обрыв — Telegram, скорее всего, принял запрос, повтор дал бы дубль
+    if (response.ok && !payload) {
+      return { ok: false, status: 0, description: "Telegram ответил 200 без данных", doneWithoutAnswer: true as const };
+    }
     const retryAfter = payload?.parameters?.retry_after;
     return {
       ok: false,
@@ -156,10 +188,16 @@ export function createTelegramAdapter(config: TelegramAdapterConfig = {}): Chann
       if (!webhookUrl) return { ok: true };
       const webhook = await call(bot.token, "getWebhookInfo");
       if (!webhook.ok) return { ok: false, kind: "temporary", error: webhook.description };
-      const current = (webhook.result as { url?: string }).url;
+      const info = webhook.result as TelegramWebhookInfo;
       // Адрес пустой или чужой: сообщения к нам уже не приходят
-      if (!current || !sameWebhook(current, webhookUrl)) {
+      if (!info.url || !sameWebhook(info.url, webhookUrl)) {
         return { ok: false, kind: "taken_over", error: "бота подключили к другому сервису" };
+      }
+      // Telegram недавно не смог доставить нам обновление, и сообщения людей копятся у него: отправка работает, приём — нет
+      const lastErrorMs = (info.last_error_date ?? 0) * 1000;
+      if ((info.pending_update_count ?? 0) > 0 && now() - lastErrorMs <= FRESH_WEBHOOK_ERROR_MS) {
+        const reason = info.last_error_message ? `: ${info.last_error_message}` : "";
+        return { ok: true, incomingProblem: `Telegram не может передать нам сообщения (ждут ${info.pending_update_count})${reason}` };
       }
       return { ok: true };
     },
@@ -243,7 +281,11 @@ export function createTelegramAdapter(config: TelegramAdapterConfig = {}): Chann
       }
       const filename = basename(path);
       const contentType = response.headers.get("content-type")?.split(";")[0] || IMAGE_TYPES[extname(filename).toLowerCase()] || "application/octet-stream";
-      return { ok: true, image: { bytes: new Uint8Array(await response.arrayBuffer()), filename, contentType } };
+      try {
+        return { ok: true, image: { bytes: new Uint8Array(await response.arrayBuffer()), filename, contentType } };
+      } catch {
+        return { ok: false, reason: "temporary", error: "Фото скачалось не до конца: связь оборвалась" };
+      }
     },
 
     async answerButton(bot, callbackId) {
@@ -339,6 +381,8 @@ function hostOf(url: string): string {
 }
 
 function toSendResult(outcome: ApiOutcome): SendResult {
+  // Telegram принял сообщение, а ответ с его номером оборвался: оно ушло, повтор дал бы дубль
+  if (!outcome.ok && outcome.doneWithoutAnswer) return { ok: true, externalMessageId: "" };
   if (outcome.ok) {
     const sent = outcome.result as { message_id: number };
     return { ok: true, externalMessageId: String(sent.message_id) };
@@ -350,6 +394,14 @@ function toSendResult(outcome: ApiOutcome): SendResult {
   // 0 — сеть не ответила; 5xx — сбой Telegram или нашего прокси: повторим позже
   if (outcome.status === 0 || outcome.status >= 500) return { ok: false, reason: "temporary", error: outcome.description };
   return { ok: false, reason: "permanent", error: outcome.description };
+}
+
+function parseJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
 }
 
 /** Текст сообщений — простой; служебные знаки HTML экранируем, ссылки Telegram подсвечивает сам. */
@@ -372,6 +424,14 @@ interface TelegramResponse {
   result?: unknown;
   description?: string;
   parameters?: { retry_after?: number };
+}
+
+interface TelegramWebhookInfo {
+  url?: string;
+  pending_update_count?: number;
+  /** Время последней ошибки доставки, секунды. */
+  last_error_date?: number;
+  last_error_message?: string;
 }
 
 interface TelegramUser {

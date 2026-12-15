@@ -5,7 +5,7 @@ import { Alert, Button, Field, Input, Textarea } from "@/ui/primitives";
 import { Dialog } from "@ykurilov/ds-react";
 import { PencilSimpleIcon as Pencil, TrashIcon as Trash2 } from "@phosphor-icons/react";
 import { IconButton } from "@/ui/icon-button";
-import { isFileTooLarge, keepingFormOnSendFailure } from "@/ui/form-upload";
+import { isFileTooLarge, keepingFormOnSendFailure, ACTION_SEND_FAILED } from "@/ui/form-upload";
 import { IMAGE_MAX_BYTES } from "@/modules/images/image-limits";
 import type { ExpertImage } from "@/modules/images";
 import { deleteImageAction, saveImageAction, type ImageActionState } from "./actions";
@@ -108,7 +108,10 @@ export function AddImageButton() {
 /** Изменить и удалить картинку архива. */
 export function ImageActions({ image }: { image: ExpertImage }) {
   const [confirmOpen, setConfirmOpen] = useState(false);
-  const [deleteState, remove, deleting] = useActionState<ImageActionState>(deleteImageAction.bind(null, image.id), {});
+  const [deleteState, remove, deleting] = useActionState<ImageActionState, FormData>(
+    keepingFormOnSendFailure(deleteImageAction.bind(null, image.id), ACTION_SEND_FAILED),
+    {},
+  );
   return (
     <div className="flex flex-col items-end gap-2">
       <div className="flex flex-wrap items-center justify-end gap-2">
@@ -121,6 +124,7 @@ export function ImageActions({ image }: { image: ExpertImage }) {
         <Dialog open={confirmOpen} onClose={() => setConfirmOpen(false)} title={`Удалить картинку «${image.title}»?`}>
           <p className="app-muted mb-4">Консультант перестанет её показывать во всех лидмагнитах.</p>
           <div>Уже присланные картинки у людей останутся.</div>
+          {deleteState.error ? <Alert variant="danger" title={deleteState.error} /> : null}
           <div className="app-dialog-actions">
             <Button type="button" variant="secondary" onClick={() => setConfirmOpen(false)}>
               Отмена
@@ -133,7 +137,6 @@ export function ImageActions({ image }: { image: ExpertImage }) {
           </div>
         </Dialog>
       </div>
-      {deleteState.error ? <Alert variant="danger" title={deleteState.error} /> : null}
     </div>
   );
 }

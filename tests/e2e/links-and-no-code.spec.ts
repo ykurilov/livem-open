@@ -127,6 +127,7 @@ test("ссылка с меткой попадает в отчёт; бот в р�
   // Снятие с публикации: ссылка ведёт в меню бота, где остался только второй лидмагнит
   await page.goto(`/lead-magnets/${main.id}/publish`);
   await page.getByRole("button", { name: "Снять с публикации" }).click();
+  await page.getByRole("button", { name: "Да, снять" }).click();
   await expect(page.getByText("Черновик", { exact: true })).toBeVisible({ timeout: 30_000 });
 
   const late = `late-${tag}`;

@@ -19,7 +19,7 @@ import { leadMagnetClientCard } from "./client-card";
 import { leadMagnetFlowEvents } from "./events";
 import { createFlowLog } from "./flow-log";
 import { readPassagePlacement } from "./passage-placement";
-import { leadMagnetPeople } from "./people";
+import { leadMagnetPeople, personIdOfOwner } from "./people";
 import { withCurrentFlowRules } from "./program-day";
 import { STAFF_SILENCE_HOURS } from "./settings-to-flow";
 
@@ -155,7 +155,7 @@ export function createLeadMagnetFlow(options: LeadMagnetFlowOptions): LeadMagnet
    */
   async function canWriteFirst(ownerId: string): Promise<CanWriteNow> {
     if (deliver ? isPreviewOwner(ownerId) : options.writesFirstToChat !== true) return "never";
-    if (deliver && (await getPerson(db, ownerId))?.blockedAt) return "never";
+    if (deliver && (await getPerson(db, await personIdOfOwner(db, ownerId)))?.blockedAt) return "never";
     return !(await options.isEmergencyStopped?.());
   }
 

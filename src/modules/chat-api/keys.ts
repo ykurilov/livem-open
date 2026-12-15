@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { and, eq, isNull } from "drizzle-orm";
+import { lockLeadMagnet } from "../lead-magnets";
 import type { DatabaseExecutor } from "../platform/db";
 import { chatApiKeys } from "./schema";
 
@@ -22,6 +23,8 @@ export async function issueChatApiKey(db: DatabaseExecutor, leadMagnetId: string
   const key = `${CHAT_API_KEY_PREFIX}${randomBytes(32).toString("base64url")}`;
   const keyStart = key.slice(0, KEY_START_LENGTH);
   const [row] = await db.transaction(async (tx) => {
+    // Два выпуска сразу идут по очереди: второй видит ключ первого и отзывает его, действующим остаётся один
+    await lockLeadMagnet(tx, leadMagnetId);
     await revokeChatApiKey(tx, leadMagnetId);
     return tx.insert(chatApiKeys).values({ leadMagnetId, keyHash: hashKey(key), keyStart }).returning({ createdAt: chatApiKeys.createdAt });
   });

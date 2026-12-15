@@ -6,14 +6,16 @@ import { KIT_CIPHER } from "../../../tests/integration/live-dialog-kit";
 import { createMailingKit, type MailingKit } from "../../../tests/integration/mailing-kit";
 import { checkAllBots } from "../channels/bot-health";
 import { bots, outboundMessages } from "../channels/schema";
-import { inboundMessages } from "../conversations/schema";
+import { inboundMessages, passages } from "../conversations/schema";
 import { createField, deleteField } from "../people";
 import { people } from "../people/schema";
+import { updateSettings } from "../platform/settings";
 import {
   MailingError,
   cancelMailing,
   createMailing,
   getMailing,
+  lastTestPersonId,
   launchMailing,
   listMailings,
   loadMailingReport,
@@ -268,6 +270,35 @@ describe("человек начал лидмагнит после запуска
     expect(kit.alertTexts.some((text) => text.includes("Новость недели"))).toBe(false);
   });
 
+  it("продолженный после программы разговор: недавно писавший пропущен, давно замолчавший получает рассылку", async () => {
+    const anna = await kit.addPerson({ name: "Аня" });
+    const boris = await kit.addPerson({ name: "Боря" });
+    const vera = await kit.addPerson({ name: "Вера" });
+    const mailing = await createMailing(kit.db, { text: "Скидка до пятницы", filter: { botIds: [kit.bot.id] } });
+    await launchMailing(kit, mailing.id, { at: new Date(kit.clock.now().getTime() + HOUR) });
+    kit.clock.advance(HOUR);
+    await kit.mailing.start(mailing.id);
+    const now = kit.clock.now().getTime();
+    for (const [person, lastMessageAgo] of [
+      [boris, 10 * 60_000],
+      [vera, 3 * 24 * HOUR],
+    ] as const) {
+      await kit.addPassage(person.id, "completed");
+      await kit.db
+        .update(passages)
+        .set({ endedAt: new Date(now - 7 * 24 * HOUR), returnedAfterEndAt: new Date(now - lastMessageAgo), lastPersonMessageAt: new Date(now - lastMessageAgo) })
+        .where(eq(passages.personId, person.id));
+    }
+    await kit.drainAll();
+
+    expect(kit.textsTo(anna.userId)).toEqual(["Скидка до пятницы"]);
+    expect(kit.textsTo(boris.userId)).toEqual([]);
+    expect(kit.textsTo(vera.userId)).toEqual(["Скидка до пятницы"]);
+    const report = await loadMailingReport(kit.db, mailing.id);
+    expect(report).toMatchObject({ recipients: 3, sent: 2, skipped: 1 });
+    expect(report!.people.find((person) => person.personId === boris.id)).toMatchObject({ outcome: "skipped" });
+  });
+
   it("все получатели посреди лидмагнита — рассылка никому не ушла, эксперт получает тревогу с причиной", async () => {
     const anna = await kit.addPerson({ name: "Аня" });
     const boris = await kit.addPerson({ name: "Боря" });
@@ -284,6 +315,73 @@ describe("человек начал лидмагнит после запуска
     expect(alerts).toHaveLength(1);
     expect(alerts[0]).toContain("никому");
     expect(alerts[0]).toMatch(/посреди лидмагнита/);
+  });
+});
+
+describe("рассылка ушла в мессенджер, но не дошла никому (аудит 19, BI)", () => {
+  it("все получатели заблокировали бота — эксперт получает тревогу", async () => {
+    const anna = await kit.addPerson({ name: "Аня" });
+    const boris = await kit.addPerson({ name: "Боря" });
+    kit.channel.blockUser(anna.userId);
+    kit.channel.blockUser(boris.userId);
+    const mailing = await createMailing(kit.db, { text: "Скидка до пятницы", filter: { botIds: [kit.bot.id] } });
+    await launchMailing(kit, mailing.id);
+    await kit.drainAll();
+
+    expect((await loadMailingReport(kit.db, mailing.id))).toMatchObject({ recipients: 2, sent: 0, failed: 2 });
+    expect((await getMailing(kit.db, mailing.id))?.status).toBe("done");
+    const alerts = kit.alertTexts.filter((text) => text.includes("Скидка до пятницы"));
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]).toContain("никому");
+  });
+
+  it("хоть одному дошло — тревоги нет", async () => {
+    await kit.addPerson({ name: "Аня" });
+    const boris = await kit.addPerson({ name: "Боря" });
+    kit.channel.blockUser(boris.userId);
+    const mailing = await createMailing(kit.db, { text: "Скидка до среды", filter: { botIds: [kit.bot.id] } });
+    await launchMailing(kit, mailing.id);
+    await kit.drainAll();
+
+    expect((await loadMailingReport(kit.db, mailing.id))).toMatchObject({ recipients: 2, sent: 1 });
+    expect(kit.alertTexts.some((text) => text.includes("Скидка до среды"))).toBe(false);
+  });
+});
+
+describe("тревога рассылки не ушла в Telegram (аудит 20, K)", () => {
+  it("тревога «никому не дошла» не ушла — подмётчик рассылок отправляет её позже, один раз", async () => {
+    const anna = await kit.addPerson({ name: "Аня" });
+    kit.channel.blockUser(anna.userId);
+    const mailing = await createMailing(kit.db, { text: "Скидка до воскресенья", filter: { botIds: [kit.bot.id] } });
+    // Чат тревог недоступен: отправка тревоги не проходит
+    await updateSettings(kit.db, { alertChatId: null });
+    await launchMailing(kit, mailing.id);
+    await kit.drainAll();
+    expect((await getMailing(kit.db, mailing.id))?.status).toBe("done");
+    const alerts = () => kit.alertTexts.filter((text) => text.includes("Скидка до воскресенья"));
+    expect(alerts()).toEqual([]);
+
+    await updateSettings(kit.db, { alertChatId: "-100-test" });
+    await kit.mailing.sweep();
+    await kit.mailing.sweep();
+    expect(alerts()).toHaveLength(1);
+    expect(alerts()[0]).toContain("никому");
+  });
+
+  it("при запуске никто не подошёл, а тревога не ушла — подмётчик отправляет её позже", async () => {
+    const vkBot = await kit.addBot("vk");
+    await kit.addPerson({ botId: vkBot, channel: "vk" });
+    const mailing = await createMailing(kit.db, { text: "Анонс вебинара", filter: { botIds: [vkBot] } });
+    await launchMailing(kit, mailing.id, { at: new Date(kit.clock.now().getTime() + HOUR) });
+    await kit.db.update(bots).set({ deletedAt: kit.clock.now() }).where(eq(bots.id, vkBot));
+    await updateSettings(kit.db, { alertChatId: null });
+    await kit.drainAll();
+    const alerts = () => kit.alertTexts.filter((text) => text.includes("Анонс вебинара"));
+    expect(alerts()).toEqual([]);
+
+    await updateSettings(kit.db, { alertChatId: "-100-test" });
+    await kit.mailing.sweep();
+    expect(alerts()).toHaveLength(1);
   });
 });
 
@@ -455,6 +553,21 @@ describe("«Отправить себе»", () => {
     expect(kit.textsTo(me.userId)).toEqual(["Проба"]);
     expect((await getMailing(kit.db, mailing.id))).toMatchObject({ status: "draft", testPersonId: me.id });
     expect(await loadMailingReport(kit.db, mailing.id)).toMatchObject({ recipients: 0, sent: 0 });
+  });
+
+  it("в следующий раз подставляется тот, кому проба ушла последней, а не тот, кто записан в более новом черновике", async () => {
+    const first = await kit.addPerson({ name: "Первая проба" });
+    const second = await kit.addPerson({ name: "Вторая проба" });
+    const third = await kit.addPerson({ name: "Только в черновике" });
+    const older = await createMailing(kit.db, { text: "Старая", filter: {} });
+    const newer = await createMailing(kit.db, { text: "Новая", filter: {}, testPersonId: third.id });
+    await sendMailingTest(kit, newer.id, first.id, randomUUID());
+    kit.clock.set(new Date(kit.clock.now().getTime() + MINUTE));
+    await sendMailingTest(kit, older.id, second.id, randomUUID());
+    expect(await lastTestPersonId(kit.db)).toBe(second.id);
+    // Просто сохранённый черновик с адресатом пробой не считается
+    await createMailing(kit.db, { text: "Ещё новее", filter: {}, testPersonId: third.id });
+    expect(await lastTestPersonId(kit.db)).toBe(second.id);
   });
 
   it("заблокировавшему бота и человеку удалённого бота проба не уходит", async () => {

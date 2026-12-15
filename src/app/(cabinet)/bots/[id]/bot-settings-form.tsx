@@ -1,13 +1,14 @@
 "use client";
 
 import Link from "next/link";
-import { startTransition, useActionState, useState } from "react";
+import { useActionState, useState } from "react";
 import { Dialog } from "@ykurilov/ds-react";
 import { Alert, Button, Field, Textarea } from "@/ui/primitives";
 import type { NoCodeMode } from "@/modules/channels";
 import { Select, type SelectOption } from "@/ui";
 import { deleteBotAction, saveAutoreplyAction, saveNoCodeAction, type BotSettingsState } from "../actions";
 import { ACTION_SEND_FAILED, keepingFormOnSendFailure } from "@/ui/form-upload";
+import { useEditsSinceSend } from "@/ui/edits-since-send";
 
 const MODES: Array<SelectOption & { value: NoCodeMode; hint: string }> = [
   { value: "nothing", label: "Ничего", hint: "Бот молчит, сообщение попадает во «Входящие»." },
@@ -28,19 +29,15 @@ export function BotSettingsForm(props: {
   const [mode, setMode] = useState<string>(props.mode);
   const [defaultLeadMagnetId, setDefaultLeadMagnetId] = useState(props.defaultLeadMagnetId ?? "");
   // «Сохранено» относится к выбору на момент нажатия: новый выбор его снимает
-  const [edited, setEdited] = useState<BotSettingsState | null>(null);
+  const { editedSinceSend, markEdited, submit } = useEditsSinceSend(state);
   const hint = MODES.find((entry) => entry.value === mode)?.hint;
 
   return (
     <form
       data-testid="no-code-settings"
       className="flex max-w-xl flex-col gap-[var(--yk-space-4)]"
-      onSubmit={(event) => {
-        // Через action React после отправки сбрасывает форму, и список показывал бы «Ничего»
-        event.preventDefault();
-        const data = new FormData(event.currentTarget);
-        startTransition(() => formAction(data));
-      }}
+      // Через action React после отправки сбрасывает форму, и список показывал бы «Ничего»
+      onSubmit={submit(formAction)}
     >
       <input type="hidden" name="mode" value={mode} />
       <input type="hidden" name="defaultLeadMagnetId" value={mode === "default" ? defaultLeadMagnetId : ""} />
@@ -52,7 +49,7 @@ export function BotSettingsForm(props: {
           value={mode}
           onValueChange={(value) => {
             setMode(value);
-            setEdited(state);
+            markEdited();
           }}
         />
         {hint ? <span className="text-[length:var(--yk-text-small-size)] text-[var(--yk-muted)]">{hint}</span> : null}
@@ -70,7 +67,7 @@ export function BotSettingsForm(props: {
               value={defaultLeadMagnetId}
               onValueChange={(value) => {
                 setDefaultLeadMagnetId(value);
-                setEdited(state);
+                markEdited();
               }}
             />
           )}
@@ -81,7 +78,7 @@ export function BotSettingsForm(props: {
           {state.error}
         </Alert>
       ) : null}
-      {state.saved && state !== edited ? <Alert variant="success" title="Сохранено" /> : null}
+      {state.saved && !editedSinceSend ? <Alert variant="success" title="Сохранено" /> : null}
       <div>
         <Button type="submit" loading={pending}>
           Сохранить
@@ -101,18 +98,10 @@ export function AutoreplyForm(props: { botId: string; autoreplyText: string | nu
     {},
   );
   const [text, setText] = useState(props.autoreplyText ?? "");
-  const [edited, setEdited] = useState<BotSettingsState | null>(null);
+  const { editedSinceSend, markEdited, submit } = useEditsSinceSend(state);
 
   return (
-    <form
-      data-testid="autoreply-settings"
-      className="flex max-w-xl flex-col gap-[var(--yk-space-4)]"
-      onSubmit={(event) => {
-        event.preventDefault();
-        const data = new FormData(event.currentTarget);
-        startTransition(() => formAction(data));
-      }}
-    >
+    <form data-testid="autoreply-settings" className="flex max-w-xl flex-col gap-[var(--yk-space-4)]" onSubmit={submit(formAction)}>
       <Field
         label="Текст автоответа"
         hint="Бот отправляет его, когда человек пишет после конца программы, — не чаще раза в день и не в день, когда вы ответили сами. Сообщение человека при этом попадает к вам во «Входящие». Оставьте поле пустым — уйдёт текст, который виден в поле серым."
@@ -125,7 +114,7 @@ export function AutoreplyForm(props: { botId: string; autoreplyText: string | nu
           value={text}
           onChange={(event) => {
             setText(event.target.value);
-            setEdited(state);
+            markEdited();
           }}
         />
       </Field>
@@ -134,7 +123,7 @@ export function AutoreplyForm(props: { botId: string; autoreplyText: string | nu
           {state.error}
         </Alert>
       ) : null}
-      {state.saved && state !== edited ? <Alert variant="success" title="Сохранено" /> : null}
+      {state.saved && !editedSinceSend ? <Alert variant="success" title="Сохранено" /> : null}
       <div>
         <Button type="submit" loading={pending}>
           Сохранить

@@ -1,0 +1,1 @@
+ALTER TABLE "app"."passages" ADD COLUMN "started_over" boolean DEFAULT false NOT NULL;

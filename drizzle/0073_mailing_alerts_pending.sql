@@ -1,0 +1,1 @@
+ALTER TABLE "app"."mailings" ADD COLUMN "alerts_pending" boolean DEFAULT false NOT NULL;

@@ -14,7 +14,7 @@ import { IconButton } from "@/ui/icon-button";
 import { timeLabel } from "@ykurilov/agent-chat-videos";
 import type { Video } from "@/modules/videos";
 import { deleteVideoAction, saveVideoAction, type VideoActionState } from "./actions";
-import { keepingFormOnSendFailure } from "@/ui/form-upload";
+import { keepingFormOnSendFailure, ACTION_SEND_FAILED } from "@/ui/form-upload";
 
 /** Окно с формой ролика: новый (`video` нет) или правка. Сохранилось — окно закрывается. */
 function VideoFormDialog({ video, trigger, title }: { video?: Video; trigger: ReactElement<{ onClick?: () => void }>; title: string }) {
@@ -100,7 +100,10 @@ export function AddVideoButton() {
 /** Изменить и удалить ролик архива. */
 export function VideoActions({ video }: { video: Video }) {
   const [confirmOpen, setConfirmOpen] = useState(false);
-  const [deleteState, remove, deleting] = useActionState<VideoActionState>(deleteVideoAction.bind(null, video.id), {});
+  const [deleteState, remove, deleting] = useActionState<VideoActionState, FormData>(
+    keepingFormOnSendFailure(deleteVideoAction.bind(null, video.id), ACTION_SEND_FAILED),
+    {},
+  );
   return (
     <div className="flex flex-col items-end gap-2">
       <div className="flex flex-wrap items-center justify-end gap-2">
@@ -115,6 +118,7 @@ export function VideoActions({ video }: { video: Video }) {
               <p className="app-muted mb-4">Консультант перестанет его присылать во всех лидмагнитах.</p>
 
             <div>Уже присланные ссылки у людей останутся.</div>
+            {deleteState.error ? <Alert variant="danger" title={deleteState.error} /> : null}
             <div className="app-dialog-actions">
 
                 <Button type="button" variant="secondary" onClick={() => setConfirmOpen(false)}>
@@ -130,7 +134,6 @@ export function VideoActions({ video }: { video: Video }) {
 
         </Dialog>
       </div>
-      {deleteState.error ? <Alert variant="danger" title={deleteState.error} /> : null}
     </div>
   );
 }

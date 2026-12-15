@@ -42,6 +42,11 @@ export function PhotosKeyForm(props: { botId: string }) {
           {state.error}
         </Alert>
       ) : null}
+      {state.warning && state !== dismissed ? (
+        <Alert variant="warm" title="Ключ заменён">
+          {state.warning}
+        </Alert>
+      ) : null}
       <div>
         <Button type="submit" loading={pending}>
           Заменить ключ

@@ -28,6 +28,8 @@ export async function saveMailingDraft(db: DatabaseExecutor, input: MailingDraft
   if (repeated && repeated.status !== "draft") return repeated;
   const existing = input.id ? await getMailing(db, input.id) : repeated;
   if (input.id && !existing) throw new MailingError("Рассылка не найдена");
+  // Сохранённый черновик успел уйти, а ответ потерялся: повтор «Отправить сейчас» получает рассылку как есть
+  if (existing && existing.status !== "draft") return existing;
 
   const newImage = input.image ? await saveMailingImage(input.image, dir) : null;
   const imagePath = newImage ?? (input.removeImage ? null : (existing?.imagePath ?? null));

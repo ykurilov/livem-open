@@ -1,4 +1,6 @@
 import { and, asc, eq, inArray, isNotNull, isNull, ne, sql } from "drizzle-orm";
+import { saveDraft } from "../lead-magnets/lead-magnets";
+import { leadMagnets } from "../lead-magnets/schema";
 import type { DatabaseExecutor } from "../platform/db";
 import { isUuid } from "../platform/uuid";
 import { FIELD_TYPES, fields, people, type FieldType, type PersonFact, type PersonFieldValue } from "./schema";
@@ -108,8 +110,25 @@ export async function renameField(db: DatabaseExecutor, id: string, newName: str
     if (field.deletedAt) throw new InvalidFieldError("Поле уже удалено");
     await ensureNameFree(tx, name, id);
     const [renamed] = await tx.update(fields).set({ name }).where(eq(fields.id, id)).returning(definitionColumns);
+    await renameInDrafts(tx, id, name);
     return renamed!;
   });
+}
+
+/**
+ * Карточка клиента в сценарии хранит имя поля копией. Черновики с этим полем получают новую версию с новым именем:
+ * его видят доска, «Проверка» и следующая публикация. Опубликованные снимки и идущие разговоры не меняются.
+ */
+async function renameInDrafts(tx: DatabaseExecutor, id: string, name: string) {
+  const drafts = await tx
+    .select({ id: leadMagnets.id, draft: leadMagnets.draft })
+    .from(leadMagnets)
+    .where(sql`${leadMagnets.draft} -> 'flow' -> 'clientCard' @> ${JSON.stringify([{ id }])}::jsonb`)
+    .for("update");
+  for (const { id: leadMagnetId, draft } of drafts) {
+    const clientCard = draft.flow.clientCard.map((field) => (field.id === id ? { ...field, name } : field));
+    await saveDraft(tx, leadMagnetId, { ...draft, flow: { ...draft.flow, clientCard } }, "manual");
+  }
 }
 
 /** Значение поля так, как его прочтёт человек: «да» вместо true. */

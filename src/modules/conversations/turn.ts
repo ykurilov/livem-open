@@ -8,7 +8,7 @@ import { sentImagePath } from "../images";
 import type { ShownVideoLink } from "../videos";
 import { appClosingAfter, buildConsultantTail, type AfterEndTail } from "../consultant";
 import { AGENT_TIME_ZONE } from "../platform/models-catalog";
-import { continuesAfterEnd } from "./after-end";
+import { continuesAfterEnd, conversationGoesOn } from "./after-end";
 import { ConsultantTurnFailedError, type HeadlessConsultant, type TurnAnswer } from "../consultant/headless-turn";
 import type { AgentFlowHandle } from "@ykurilov/agent-chat-flows";
 import { PROGRAM_DAY_START } from "../flows";
@@ -32,7 +32,7 @@ import {
 import type { DatabaseExecutor } from "../platform/db";
 import { attachmentNoteOf, personMessageText } from "./person-message";
 import { MESSAGE_LIMIT_REASON, passageStatusOf } from "../flows/events";
-import { noteCongratulationDelivered } from "../purchases/orders";
+import { leaveCongratulationToFallback, noteCongratulationDelivered } from "../purchases/orders";
 import { tagPassageTexts } from "../purchases/outgoing";
 import { endActivePassages, releaseHeldMessages, type PassageEndStatus } from "./passage-end";
 import { chatOwnerOf, inboundMessages, passages } from "./schema";
@@ -270,10 +270,10 @@ async function answered(deps: TurnDependencies, ref: TurnRef, answer: TurnAnswer
  */
 async function pauseForBudget(deps: TurnDependencies, passageId: string): Promise<boolean> {
   const [passage] = await deps.db
-    .select({ status: passages.status, personId: passages.personId })
+    .select({ status: passages.status, personId: passages.personId, returnedAfterEndAt: passages.returnedAfterEndAt })
     .from(passages)
     .where(eq(passages.id, passageId));
-  if (passage?.status !== "active") return false;
+  if (!passage || !conversationGoesOn(passage)) return false;
   const [waiting] = await deps.db.select({ id: inboundMessages.id }).from(inboundMessages).where(waitingFor(passageId)).limit(1);
   if (!waiting) return true;
 
@@ -446,8 +446,9 @@ async function deliverAnswer(deps: TurnDependencies, ref: TurnRef, answer: TurnA
   // Предел сообщений: консультант предупреждён хвостом, но если не завершил сам — завершает приложение.
   // У программы его заменяют рамки дня
   const reachedLimit = !settings.flow.schedule && after.status === "active" && after.personMessageCount >= settings.maxPersonMessages;
-  // Разговор после конца: ни прощания, ни итога заново — ответ как в идущем разговоре
-  const afterEnd = continuesAfterEnd(after);
+  // Разговор после конца: ни прощания, ни итога заново — ответ как в идущем разговоре.
+  // Ход, начатый до конца, сам его и закрыл (`finish_dialog`): человек дописал во время хода — прощание всё равно уходит
+  const afterEnd = continuesAfterEnd(after) && continuesAfterEnd(passage);
   const completed = (after.status === "completed" && !afterEnd) || reachedLimit;
   // Согласившемуся последнее сообщение собирает приложение: ответ на вопрос из finish_dialog и прощание из настроек.
   // При отказе, уходе, пределе без итога и без прощания в настройках — последний ответ модели, как есть.
@@ -468,15 +469,19 @@ async function deliverAnswer(deps: TurnDependencies, ref: TurnRef, answer: TurnA
   // Ответ — в очередь до пометки «отвечено»: упадём между ними — повтор найдёт готовый ответ, ключ не даст дубля.
   // Разговор за время хода ушёл в другой лидмагнит или человек заблокировал бота — ответ уже не к месту.
   let delivered = false;
-  const closedDuringTurn = after.status !== "active" && after.status !== "completed" && !afterEnd;
+  const closedDuringTurn = after.status !== "active" && after.status !== "completed" && !continuesAfterEnd(after);
   if (!closedDuringTurn) {
-    const botId = await botOf(deps, passage.personId);
+    // Человек — по свежей записи прохождения: за время хода карточки могли склеить
+    const botId = await botOf(deps, after.personId);
     if (text || video || image) {
       // Ссылки продукта — с личным кодом человека: по нему узнаем об оплате. История модели остаётся без меток
       const [taggedText, taggedFarewell] = await tagPassageTexts(deps.db, passageId, [text, farewell]);
+      // Последнее сообщение собрало приложение — поздравления в нём нет: его напишет запасная задача. Отпускаем её
+      // до записи ответа: упадём после записи — исходящее `turn:<id>` не сойдёт за поздравление
+      if (closing && ref.turnId) await leaveCongratulationToFallback(deps.db, { passageId, turnId: ref.turnId });
       await enqueueOutbound(deps, {
         botId,
-        personId: passage.personId,
+        personId: after.personId,
         kind: "consultant",
         passageId,
         text: taggedText!,
@@ -510,7 +515,7 @@ async function deliverAnswer(deps: TurnDependencies, ref: TurnRef, answer: TurnA
       await releaseHeldMessages(tx, passageId);
     }
     // `payment_check` этого хода нашёл оплату — поздравление ушло в ответе, запасная задача его не повторит
-    if (delivered && ref.turnId) await noteCongratulationDelivered(tx, { passageId, turnId: ref.turnId, at: now });
+    if (delivered && ref.turnId && !closing) await noteCongratulationDelivered(tx, { passageId, turnId: ref.turnId, at: now });
     await tx
       .update(passages)
       .set({
@@ -601,7 +606,7 @@ async function askConsultant(deps: TurnDependencies, claim: TurnClaim): Promise<
   });
 }
 
-/** Ответы эксперта из «Входящих» человеку за этот разговор; не ушедшие человеку (бот заблокирован, сбой) не в счёт. */
+/** Ответы эксперта из «Входящих» и его сообщения об отмене созвона человеку за этот разговор; не ушедшие человеку (бот заблокирован, сбой) не в счёт. */
 async function expertRepliesDuring(deps: Pick<TurnDependencies, "db">, passage: PassageRow) {
   return deps.db
     .select({ id: outboundMessages.id, text: outboundMessages.text, staffName: outboundMessages.staffName })
@@ -609,7 +614,7 @@ async function expertRepliesDuring(deps: Pick<TurnDependencies, "db">, passage: 
     .where(
       and(
         eq(outboundMessages.personId, passage.personId),
-        eq(outboundMessages.kind, "manual_reply"),
+        inArray(outboundMessages.kind, ["manual_reply", "call_cancel"]),
         inArray(outboundMessages.status, ["queued", "sent"]),
         gte(outboundMessages.createdAt, passage.startedAt),
       ),

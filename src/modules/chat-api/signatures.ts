@@ -6,6 +6,13 @@ import { isUuid } from "../platform/uuid";
 export const VOICE_TICKET_TTL_MS = 24 * 60 * 60_000;
 
 /**
+ * Сколько живёт адрес картинки. Лента подписывает адреса заново при каждом чтении. Срок округлён до часа вверх:
+ * в пределах часа адрес не меняется, и браузер берёт картинку из кэша.
+ */
+export const IMAGE_URL_TTL_MS = 24 * 60 * 60_000;
+const IMAGE_URL_STEP_MS = 60 * 60_000;
+
+/**
  * Подписи для того, что браузер на чужом сайте не может отправить с заголовком токена: соединение голоса (WebSocket) и
  * картинка в `<img>`. В них нет токена посетителя — только его id и подпись ключом приложения.
  */
@@ -16,7 +23,7 @@ export interface ChatSignatures {
   visitorOfVoiceTicket(ticket: string | null | undefined): string | null;
   /** Адрес картинки исходящего для этого посетителя от адреса приложения. */
   imageUrl(appOrigin: string, visitorId: string, messageId: string): string;
-  /** Посетитель, кому подписана картинка `messageId` (параметры `v` и `s` адреса); иначе `null`. */
+  /** Посетитель, кому подписана картинка `messageId` (параметры `v`, `e` и `s` адреса); срок вышел или подделка — `null`. */
   visitorOfImage(messageId: string, params: URLSearchParams): string | null;
 }
 
@@ -41,15 +48,18 @@ export function createChatSignatures(key: string, clock: Pick<Clock, "now">): Ch
     },
     imageUrl(appOrigin, visitorId, messageId) {
       const url = new URL(`/api/v1/images/${encodeURIComponent(messageId)}`, appOrigin);
+      const until = Math.ceil((clock.now().getTime() + IMAGE_URL_TTL_MS) / IMAGE_URL_STEP_MS) * IMAGE_URL_STEP_MS;
       url.searchParams.set("v", visitorId);
-      url.searchParams.set("s", sign(`image:${visitorId}:${messageId}`));
+      url.searchParams.set("e", String(until));
+      url.searchParams.set("s", sign(`image:${visitorId}:${messageId}:${until}`));
       return url.toString();
     },
     visitorOfImage(messageId, params) {
       const visitorId = params.get("v");
+      const until = params.get("e");
       const signature = params.get("s");
-      if (!visitorId || !signature || !isUuid(visitorId)) return null;
-      return matches(`image:${visitorId}:${messageId}`, signature) ? visitorId : null;
+      if (!visitorId || !signature || !isUuid(visitorId) || !until || !/^\d+$/.test(until) || Number(until) <= clock.now().getTime()) return null;
+      return matches(`image:${visitorId}:${messageId}:${until}`, signature) ? visitorId : null;
     },
   };
 }

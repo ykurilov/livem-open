@@ -6,7 +6,7 @@ import { Dialog } from "@ykurilov/ds-react";
 import { PencilSimpleIcon as Pencil, TrashIcon as Trash2 } from "@phosphor-icons/react";
 import { IconButton } from "@/ui/icon-button";
 import { Checkbox } from "@/ui/checkbox";
-import { isFileTooLarge, keepingFormOnSendFailure } from "@/ui/form-upload";
+import { isFileTooLarge, keepingFormOnSendFailure, ACTION_SEND_FAILED } from "@/ui/form-upload";
 import { isPdfName, knowledgeFileMaxBytes, megabytes } from "@/modules/knowledge/knowledge-limits";
 import type { KnowledgeBaseListItem } from "@/modules/knowledge";
 import { deleteKnowledgeAction, saveKnowledgeAction, type KnowledgeActionState } from "./actions";
@@ -115,7 +115,7 @@ function KnowledgeForm({ base, targets, onClose }: { base?: KnowledgeBaseListIte
             <fieldset className="flex flex-col gap-1">
               <legend className="mb-1 text-[length:var(--yk-text-small-size)] font-semibold">Подключить к лидмагнитам</legend>
               <p className="text-[length:var(--yk-text-small-size)] text-[var(--yk-muted)]">
-                Консультант отвечает по базе, только когда она подключена. Не отметили — подключите позже на вкладке «Настройки» лидмагнита.
+                Консультант отвечает по базе, только когда она подключена и лидмагнит опубликован с ней: подключённая база заработает у клиентов после публикации. Не отметили — подключите позже на вкладке «Настройки» лидмагнита.
               </p>
               {targets.map((target) => (
                 <Checkbox
@@ -152,7 +152,10 @@ export function AddKnowledgeButton({ targets }: { targets: KnowledgeTarget[] }) 
 /** Изменить (название, новый файл) и удалить базу знаний. */
 export function KnowledgeActions({ base }: { base: KnowledgeBaseListItem }) {
   const [confirmOpen, setConfirmOpen] = useState(false);
-  const [deleteState, remove, deleting] = useActionState<KnowledgeActionState>(deleteKnowledgeAction.bind(null, base.id), {});
+  const [deleteState, remove, deleting] = useActionState<KnowledgeActionState, FormData>(
+    keepingFormOnSendFailure(deleteKnowledgeAction.bind(null, base.id), ACTION_SEND_FAILED),
+    {},
+  );
   return (
     <div className="flex flex-col items-end gap-2">
       <div className="flex flex-wrap items-center justify-end gap-2">
@@ -174,6 +177,7 @@ export function KnowledgeActions({ base }: { base: KnowledgeBaseListItem }) {
           ) : (
             <p className="app-muted">База ни к одному лидмагниту не прикреплена. Вернуть её будет нельзя.</p>
           )}
+          {deleteState.error ? <Alert variant="danger" title={deleteState.error} /> : null}
           <div className="app-dialog-actions">
             <Button type="button" variant="secondary" onClick={() => setConfirmOpen(false)}>
               Отмена
@@ -186,7 +190,6 @@ export function KnowledgeActions({ base }: { base: KnowledgeBaseListItem }) {
           </div>
         </Dialog>
       </div>
-      {deleteState.error ? <Alert variant="danger" title={deleteState.error} /> : null}
     </div>
   );
 }

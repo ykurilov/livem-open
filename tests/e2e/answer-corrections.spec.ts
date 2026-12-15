@@ -52,6 +52,13 @@ test("«Разобрать правки (2)» у поля конструктор
     await expect(constructor).toHaveScreenshot(`answer-corrections-button-${colorScheme}.png`, { animations: "disabled", caret: "hide" });
   }
 
+  // Несохранённая правка в «Настройках»: просьба закрыта, как и поле конструктора — его ответ затёр бы правку
+  await openTab(page, "Настройки");
+  await page.getByLabel("Чем агент начинает разговор (обязательно)").fill("Черновик правки");
+  await expect(button).toBeDisabled();
+  await page.getByRole("button", { name: "Отменить" }).click();
+  await expect(button).toBeEnabled();
+
   await button.click();
   await expect(constructor.getByText("Разбери правки ответов консультанта.")).toBeVisible({ timeout: 30_000 });
   await expect(constructor.getByRole("paragraph").filter({ hasText: E2E_SCRIPT.constructorDone })).toBeVisible({ timeout: 60_000 });

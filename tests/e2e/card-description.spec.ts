@@ -24,6 +24,9 @@ test("описание карточки правится во вкладке «�
     await page.getByRole("button", { name: "Сохранить", exact: true }).click();
     await expect.poll(async () => (await getLeadMagnet(connection.db, lead.id))!.draft.cardDescription).toBe("Три дня до первого приложения");
 
+    // Сохранённая правка: служебная запись истории пуста, одно «Назад» возвращает к списку
+    await page.goBack();
+    await expect(page).toHaveURL(new RegExp(`^${E2E_BASE_URL}/$`));
     await page.goto("/");
     await expect(card.getByText("Три дня до первого приложения")).toBeVisible();
   } finally { await connection.close(); }

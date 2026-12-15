@@ -86,21 +86,32 @@ export function useWebChat({
     setItems(next);
   }, []);
 
-  const poll = useCallback(async () => {
+  /** `false` — в соседней вкладке идёт другой разговор: этот чат больше не опрашивается, пока в него не вернутся. */
+  const poll = useCallback(async (): Promise<boolean> => {
     const last = itemsRef.current.at(-1);
     const since = last ? new Date(new Date(last.at).getTime() - POLL_OVERLAP_MS).toISOString() : null;
     const feed = await transport.feed(since);
+    if (feed.kind === "elsewhere") {
+      // Закончен — без ленты, как при открытии; можно вернуться — лента остаётся для возврата, вид её прячет
+      if (feed.closed) {
+        itemsRef.current = [];
+        setItems([]);
+      }
+      setStatus({ kind: feed.closed ? "closed" : "elsewhere", current: feed.current });
+      return false;
+    }
     if (feed.kind !== "feed") {
       // Вход потерян — опрос сам не починится; сеть или сервер — после нескольких сбоев подряд
       if (feed.kind === "lost") setPollProblem("Чат перестал обновляться. Обновите страницу.");
       else if (++pollFailures.current >= POLL_FAILURES_TO_WARN)
         setPollProblem("Нет связи с чатом: новые сообщения пока не приходят. Проверьте интернет — мы пробуем снова.");
-      return;
+      return true;
     }
     pollFailures.current = 0;
     setPollProblem(null);
     merge(feed.items);
     setHandoff(feed.handoff);
+    return true;
   }, [transport, merge]);
 
   // Вход, первый разговор, затем опрос, пока чат виден
@@ -118,9 +129,9 @@ export function useWebChat({
       if (stopped) return;
       timer = setTimeout(
         async () => {
-          if (document.visibilityState === "visible") await poll().catch(() => {});
+          const goesOn = document.visibilityState === "visible" ? await poll().catch(() => true) : true;
           setNow(Date.now());
-          schedule();
+          if (goesOn) schedule();
         },
         awaitingReply() ? WAITING_POLL_MS : POLL_MS,
       );
@@ -142,7 +153,7 @@ export function useWebChat({
       }
       setEntry(entered);
       onEnteredRef.current?.(entered);
-      await poll().catch(() => {});
+      if (!(await poll().catch(() => true)) || stopped) return;
       setStatus({ kind: "ready" });
       setReadyAt(Date.now());
       schedule();

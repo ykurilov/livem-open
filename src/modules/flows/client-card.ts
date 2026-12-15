@@ -7,6 +7,7 @@ import { getFields, isValidFieldValue, type PersonFact, type PersonFieldValue } 
 import { people } from "../people/schema";
 import { isPreviewOwner } from "../platform/cabinet-owner";
 import type { Database } from "../platform/db";
+import { personIdOfOwner } from "./people";
 
 // Карточка клиента сценария (plan.md, раздел 2.1): поля — в «Базе» (`people.field_values`), свободные факты — отдельно
 // (`people.facts`): на полях строятся фильтры и рассылки, факты с ними не смешиваются. Тестовый чат эксперта пишет в
@@ -57,26 +58,29 @@ function previewFacts(db: Database): ClientFactStore {
 function personFacts(db: Database): ClientFactStore {
   return {
     async read(ownerId) {
-      const [row] = await db.select({ facts: people.facts }).from(people).where(eq(people.id, ownerId));
+      const personId = await personIdOfOwner(db, ownerId);
+      const [row] = await db.select({ facts: people.facts }).from(people).where(eq(people.id, personId));
       return (row?.facts ?? []).map(
         (fact): ClientFact => ({ id: idOf(fact), text: fact.text, updatedAt: fact.at, chatId: fact.chatId ?? "", flowId: fact.flowId ?? "" }),
       );
     },
     async add({ ownerId, fact, chatId, flowId, at }) {
+      const personId = await personIdOfOwner(db, ownerId);
       await db.transaction(async (tx) => {
-        const [row] = await tx.select({ facts: people.facts }).from(people).where(eq(people.id, ownerId)).for("update");
+        const [row] = await tx.select({ facts: people.facts }).from(people).where(eq(people.id, personId)).for("update");
         if (!row || row.facts.some((known) => idOf(known) === fact.id)) return;
         const [passage] = await tx.select({ id: passages.id }).from(passages).where(eq(passages.chatId, chatId));
         const added: PersonFact = { id: fact.id, text: fact.text, at: at.toISOString(), source: passage?.id ?? chatId, chatId, flowId };
-        await tx.update(people).set({ facts: [...row.facts, added] }).where(eq(people.id, ownerId));
+        await tx.update(people).set({ facts: [...row.facts, added] }).where(eq(people.id, personId));
       });
     },
     async forget(ownerId, id) {
+      const personId = await personIdOfOwner(db, ownerId);
       await db.transaction(async (tx) => {
-        const [row] = await tx.select({ facts: people.facts }).from(people).where(eq(people.id, ownerId)).for("update");
+        const [row] = await tx.select({ facts: people.facts }).from(people).where(eq(people.id, personId)).for("update");
         if (!row) return;
         const facts = id === "all" ? [] : row.facts.filter((fact) => idOf(fact) !== id);
-        if (facts.length !== row.facts.length) await tx.update(people).set({ facts }).where(eq(people.id, ownerId));
+        if (facts.length !== row.facts.length) await tx.update(people).set({ facts }).where(eq(people.id, personId));
       });
     },
   };
@@ -104,7 +108,7 @@ export function leadMagnetClientCard(db: Database): ClientCardStore {
       const [row] = await db
         .select({ values: people.fieldValues, dates: people.fieldUpdatedAt, at: people.createdAt })
         .from(people)
-        .where(eq(people.id, ownerId));
+        .where(eq(people.id, await personIdOfOwner(db, ownerId)));
       return row ? entriesOf(row, "", "") : [];
     },
 
@@ -125,7 +129,7 @@ export function leadMagnetClientCard(db: Database): ClientCardStore {
       await db
         .update(people)
         .set({ fieldValues: sql`${people.fieldValues} || ${patch}::jsonb`, fieldUpdatedAt: sql`${people.fieldUpdatedAt} || ${date}::jsonb` })
-        .where(eq(people.id, ownerId));
+        .where(eq(people.id, await personIdOfOwner(db, ownerId)));
     },
 
     async forget(ownerId, fieldId) {
@@ -146,7 +150,7 @@ export function leadMagnetClientCard(db: Database): ClientCardStore {
           fieldValues: cleared ?? sql`${people.fieldValues} - ${fieldId}::text`,
           fieldUpdatedAt: cleared ?? sql`${people.fieldUpdatedAt} - ${fieldId}::text`,
         })
-        .where(eq(people.id, ownerId));
+        .where(eq(people.id, await personIdOfOwner(db, ownerId)));
     },
 
     facts: {

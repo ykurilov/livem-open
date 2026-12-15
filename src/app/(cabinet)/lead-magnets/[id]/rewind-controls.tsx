@@ -18,9 +18,9 @@ const QUICK_STEPS = [
 export interface RewindControlsProps {
   /** Промотать часы тестового разговора вперёд на `ms`; `true` — часы сдвинулись. */
   onRewind(ms: number): Promise<boolean>;
-  /** Промотать часы ровно к ближайшему сообщению, которое сценарий напишет сам. */
-  onNextReminder(): void;
-  /** Перейти к утру следующего дня программы; `null` — у лидмагнита нет дней или они кончились. */
+  /** Промотать часы ровно к ближайшему сообщению, которое сценарий напишет сам; `null` — разговор кончился, впереди ничего нет. */
+  onNextReminder: (() => void) | null;
+  /** Перейти к утру следующего дня программы; `null` — у лидмагнита нет дней, они кончились или разговор завершён. */
   onNextDay: (() => void) | null;
   /** Перемотка идёт или разговор завершён — меню закрыто. */
   disabled: boolean;
@@ -47,8 +47,8 @@ export function RewindControls({ onRewind, onNextReminder, onNextDay, disabled }
 
   const entries: MenuEntry[] = [
     ...QUICK_STEPS.map((step) => ({ label: step.label, onSelect: () => void onRewind(step.ms) })),
-    "separator",
-    { label: "К следующему напоминанию", onSelect: onNextReminder },
+    ...(onNextReminder || onNextDay ? (["separator"] as const) : []),
+    ...(onNextReminder ? [{ label: "К следующему напоминанию", onSelect: onNextReminder }] : []),
     ...(onNextDay ? [{ label: "К началу следующего дня", onSelect: onNextDay }] : []),
     "separator",
     { label: "Своё время…", onSelect: () => setCustomOpen(true) },

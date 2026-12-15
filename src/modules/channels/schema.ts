@@ -60,8 +60,11 @@ export const leadMagnetBots = appSchema.table(
   ],
 );
 
-/** `outreach` — сообщение, которое консультант в программе пишет первым, когда человек молчит. */
-export const OUTBOUND_KINDS = ["consultant", "reminder", "outreach", "autoreply", "manual_reply", "mailing", "menu", "system"] as const;
+/**
+ * `outreach` — сообщение, которое консультант в программе пишет первым, когда человек молчит.
+ * `call_cancel` — сообщение эксперта об отмене созвона из «Записей»: консультант видит его репликой эксперта, но это не ответ из «Входящих».
+ */
+export const OUTBOUND_KINDS = ["consultant", "reminder", "outreach", "autoreply", "manual_reply", "call_cancel", "mailing", "menu", "system"] as const;
 export type OutboundKind = (typeof OUTBOUND_KINDS)[number];
 
 /**
@@ -98,7 +101,7 @@ export const outboundMessages = appSchema.table(
     video: jsonb("video").$type<ShownVideoLink>(),
     /** Отдельные сообщения после текста и ролика, по порядку (прощание). */
     followUps: jsonb("follow_ups").$type<string[]>().notNull().default([]),
-    /** Кто ответил из «Входящих» (`manual_reply`): имя эксперта для консультанта. Нет — «сотрудник». */
+    /** Кто ответил из «Входящих» (`manual_reply`) или отменил созвон (`call_cancel`): имя эксперта для консультанта. Нет — «сотрудник». */
     staffName: text("staff_name"),
     status: text("status").$type<OutboundStatus>().notNull().default("queued"),
     error: text("error"),

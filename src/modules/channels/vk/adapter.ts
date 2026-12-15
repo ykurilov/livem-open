@@ -91,6 +91,30 @@ export interface VkAdapter extends ChannelAdapter {
   callbackServerIds(bot: BotCredentials, webhookUrl: string): Promise<number[]>;
 }
 
+/** Сколько помнить код подтверждения, взятый при подключении: ВК присылает `confirmation` во время `addCallbackServer`. */
+const CONFIRMATION_CODE_TTL_MS = 10 * 60_000;
+
+/**
+ * Коды подтверждения, взятые при подключении, — на процесс: адаптер создаётся на каждый запрос, а `confirmation` приходит
+ * в тот же процесс, пока идёт `connect`. Кода нет (другой процесс, повторное подтверждение) — вебхук спрашивает ВК.
+ */
+const confirmationCodes = new Map<string, { code: string; until: number }>();
+
+const confirmationKey = (bot: BotCredentials) => `${bot.id}\n${bot.externalId}`;
+
+function rememberedConfirmationCode(bot: BotCredentials): string | null {
+  const remembered = confirmationCodes.get(confirmationKey(bot));
+  if (!remembered) return null;
+  if (remembered.until > Date.now()) return remembered.code;
+  confirmationCodes.delete(confirmationKey(bot));
+  return null;
+}
+
+/** Для тестов: забыть коды подтверждения процесса. */
+export function forgetVkConfirmationCodes(): void {
+  confirmationCodes.clear();
+}
+
 export function createVkAdapter(config: VkAdapterConfig = {}): VkAdapter {
   const baseUrl = (config.apiBaseUrl ?? DEFAULT_VK_API).replace(/\/+$/, "");
   const request = config.fetch ?? fetch;
@@ -112,7 +136,16 @@ export function createVkAdapter(config: VkAdapterConfig = {}): VkAdapter {
       return { ok: false, status: 0, description: `Не удалось связаться с ВК: ${withoutToken(reasonOf(error), token)}` };
     }
 
-    const payload = (await response.json().catch(() => null)) as VkResponse | null;
+    let text: string;
+    try {
+      text = await response.text();
+    } catch (error) {
+      // Связь оборвалась посреди ответа — сбой сети (статус 0), а не отказ ВК: повтор безопасен (у отправки есть random_id)
+      return { ok: false, status: 0, description: `Ответ ВК оборвался (${response.status}): ${withoutToken(reasonOf(error), token)}` };
+    }
+    const payload = parseJson(text) as VkResponse | null;
+    // 200, но тела нет или это не JSON (кривой прокси): ВК нормально не ответил — как сбой сети
+    if (response.ok && !payload) return { ok: false, status: 0, description: "ВК ответил 200 без данных" };
     if (payload?.error) {
       return {
         ok: false,
@@ -181,6 +214,10 @@ export function createVkAdapter(config: VkAdapterConfig = {}): VkAdapter {
       for (const server of await serversAt(bot, webhookUrl)) {
         await callServerSetup(bot.token, "groups.deleteCallbackServer", { group_id: bot.externalId, server_id: server.id });
       }
+      // Код подтверждения — заранее: вебхук отдаст его, не обращаясь к ВК. Не дали — вебхук спросит сам
+      const confirmation = await call(bot.token, "groups.getCallbackConfirmationCode", { group_id: bot.externalId });
+      const code = confirmation.ok ? (confirmation.response as { code?: unknown }).code : undefined;
+      if (typeof code === "string" && code) confirmationCodes.set(confirmationKey(bot), { code, until: Date.now() + CONFIRMATION_CODE_TTL_MS });
       // ВК во время этого вызова шлёт на адрес запрос `confirmation` — его обрабатывает parseWebhook
       const added = (await callServerSetup(bot.token, "groups.addCallbackServer", {
         group_id: bot.externalId,
@@ -235,6 +272,8 @@ export function createVkAdapter(config: VkAdapterConfig = {}): VkAdapter {
         // не выдаём. Если на живой проверке ВК окажется, что в `confirmation` секрет не приходит, правило
         // придётся пересмотреть (обсудить отдельно), а не молча ослаблять.
         if (!secretsMatch(event.secret, vkSecret(bot))) return { kind: "rejected" };
+        const remembered = rememberedConfirmationCode(bot);
+        if (remembered) return { kind: "handshake", responseBody: remembered };
         const outcome = await call(bot.token, "groups.getCallbackConfirmationCode", { group_id: bot.externalId });
         // Не получили код — отказываем понятным ответом (не 500); ВК повторит запрос или покажет, что адрес не подтверждён
         if (!outcome.ok) return { kind: "rejected" };
@@ -366,7 +405,21 @@ export function createVkAdapter(config: VkAdapterConfig = {}): VkAdapter {
         failure: { ok: false, reason: "temporary", error: `Не удалось загрузить картинку в ВК: ${withoutToken(reasonOf(error), bot.token)}` },
       };
     }
-    const uploaded = (await response.json().catch(() => null)) as { server?: number; photo?: string; hash?: string } | null;
+    let uploadedText: string;
+    try {
+      uploadedText = await response.text();
+    } catch (error) {
+      return {
+        ok: false,
+        failure: { ok: false, reason: "temporary", error: `Ответ ВК на загрузку картинки оборвался: ${withoutToken(reasonOf(error), bot.token)}` },
+      };
+    }
+    const uploaded = parseJson(uploadedText) as { server?: number; photo?: string; hash?: string } | null;
+    // 200 без разобранного ответа или без поля photo — ВК не дал внятного ответа: это сбой, а не отказ принять картинку
+    // (настоящий отказ — photo "[]")
+    if (response.ok && typeof uploaded?.photo !== "string") {
+      return { ok: false, failure: { ok: false, reason: "temporary", error: "ВК не вернул данные загруженной картинки" } };
+    }
     if (!response.ok || !uploaded?.photo || uploaded.photo === "[]") {
       const reason = response.status >= 500 ? "temporary" : "permanent";
       return { ok: false, failure: { ok: false, reason, error: `ВК не принял картинку (ответ ${response.status})` } };
@@ -404,6 +457,14 @@ function toFailure(outcome: Extract<ApiOutcome, { ok: false }>): SendResult {
     return { ok: false, reason: "temporary", error: outcome.description };
   }
   return { ok: false, reason: "permanent", error: outcome.description };
+}
+
+function parseJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
 }
 
 const reasonOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -477,6 +538,8 @@ function eventsFromCallback(event: VkCallbackEvent, botId: string): ChannelEvent
     let text = message.text ?? "";
     // Кнопка «Начать» без ссылки с кодом — то же, что голый /start в Telegram
     if (!startCode && isStartButton(message.payload)) text = "/start";
+    // Переход по ссылке с кодом без текста — тоже начало разговора: теряем сообщение только если нет ни текста, ни кода, ни вложения
+    if (!text && !attachment && startCode) text = "/start";
     if (!text && !attachment) return [];
     return [
       {
@@ -566,9 +629,13 @@ function attachmentOf(message: VkMessage): AttachmentKind | undefined {
 
 /**
  * Клавиатура готовых ответов: текстовые кнопки по одной в ряду, прячется после нажатия. Пустой список убирает прежнюю.
- * Надпись длиннее предела ВК не примет, а обрезанная ушла бы другим текстом: тогда сообщение уходит без клавиатуры.
+ * Надпись длиннее предела ВК не примет, а обрезанная ушла бы другим текстом: такая кнопка пропускается, остальные остаются.
+ * Не осталось ни одной — сообщение уходит без клавиатуры.
  */
 function quickRepliesKeyboard(replies: readonly string[] | undefined): string | undefined {
-  if (!replies || replies.some((reply) => reply.length > BUTTON_LABEL_LIMIT)) return undefined;
-  return JSON.stringify({ one_time: true, buttons: replies.map((label) => [{ action: { type: "text", label } }]) });
+  if (!replies) return undefined;
+  const fitting = replies.filter((reply) => reply.length <= BUTTON_LABEL_LIMIT);
+  if (replies.length > 0 && fitting.length === 0) return undefined;
+  return JSON.stringify({ one_time: true, buttons: fitting.map((label) => [{ action: { type: "text", label } }]) });
 }
+

@@ -2,10 +2,12 @@ import { and, eq, gt, isNotNull, isNull, lt, or } from "drizzle-orm";
 import { recoverCallBookingWork } from "../booking/recovery";
 import { requeueStuckOutbound } from "../channels";
 import { requeuePendingChatMigrations } from "../flows/chat-migration";
+import { recoverMessengerHandoffs } from "../messenger-handoff/handoff";
 import type { Clock } from "../platform/clock";
 import type { Database } from "../platform/db";
 import type { JobEnqueuer } from "../platform/queue";
 import { recoverPurchaseReactions } from "../purchases/reactions";
+import { conversationGoesOnSql } from "./after-end";
 import { inboundMessages, passages } from "./schema";
 import { delayedTurnKey, retryTurnKey } from "./turn";
 
@@ -28,6 +30,8 @@ export interface SweepDependencies {
   db: Database;
   queue: JobEnqueuer;
   clock: Clock;
+  /** Аварийная остановка бюджета: продолжения после перехода в мессенджер ждут её снятия сами. */
+  isEmergencyStopped(): Promise<boolean>;
 }
 
 /**
@@ -49,9 +53,10 @@ export async function sweepStuckWork(deps: SweepDependencies): Promise<void> {
   const purchases = await recoverPurchaseReactions(deps);
   const migrations = await requeuePendingChatMigrations(deps);
   const calls = await recoverCallBookingWork(deps, overdueBefore);
-  if (inbound.length || followUps || outbound || turns || purchases || migrations || calls)
+  const handoffs = await recoverMessengerHandoffs(deps);
+  if (inbound.length || followUps || outbound || turns || purchases || migrations || calls || handoffs)
     console.warn(
-      `Подмётчик: заново поставлено входящих — ${inbound.length}, действий после решения — ${followUps}, исходящих — ${outbound}, ходов — ${turns}, покупок — ${purchases}, переводов — ${migrations}, созвонов — ${calls}`,
+      `Подмётчик: заново поставлено входящих — ${inbound.length}, действий после решения — ${followUps}, исходящих — ${outbound}, ходов — ${turns}, покупок — ${purchases}, переводов — ${migrations}, созвонов — ${calls}, переходов в мессенджер — ${handoffs}`,
     );
 }
 
@@ -80,7 +85,8 @@ async function requeueUnfinishedFollowUps(deps: SweepDependencies, overdueBefore
  * Ход, чья задача пропала (исчерпала повторы очереди, пока лежала база): человек ждёт ответа, а задачи нет.
  * Задача ставится с ключом отложенного хода: если он уже ждёт своего часа, вторая не встанет. Ход падал — ключ повтора:
  * ждущий повтор держит паузу между попытками, а утренняя задача пропавший повтор до утра не держит.
- * Разговор, закрытый этим же ходом (итог и прощание брошенной пачки не дошли), тоже доводится — в пределах суток.
+ * Разговор, продолжающийся после конца, — как идущий. Закрытый разговор — в пределах суток после конца: ход, закрывший его (итог и прощание брошенной пачки не дошли),
+ * доводится, а сообщения, до которых ход так и не дошёл, ход переносит во «Входящие».
  */
 async function requeueLostTurns(deps: SweepDependencies): Promise<number> {
   const now = deps.clock.now();
@@ -94,12 +100,8 @@ async function requeueLostTurns(deps: SweepDependencies): Promise<number> {
         isNull(inboundMessages.answeredAt),
         lt(inboundMessages.processedAt, new Date(now.getTime() - UNANSWERED_AFTER_MS)),
         or(
-          eq(passages.status, "active"),
-          and(
-            eq(passages.status, "completed"),
-            isNotNull(inboundMessages.turnId),
-            gt(passages.endedAt, new Date(now.getTime() - FINISHED_TURN_RECOVERY_MS)),
-          ),
+          conversationGoesOnSql(),
+          and(isNotNull(passages.endedAt), gt(passages.endedAt, new Date(now.getTime() - FINISHED_TURN_RECOVERY_MS))),
         ),
         isNull(passages.budgetPausedAt),
       ),

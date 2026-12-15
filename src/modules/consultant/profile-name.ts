@@ -1,5 +1,6 @@
 import { loadCurrentBranch, type ChatStorage } from "@ykurilov/agent-chat-core";
 import { and, eq, isNull } from "drizzle-orm";
+import { personIdOfOwner } from "../flows/people";
 import { fields, people } from "../people/schema";
 import type { Database } from "../platform/db";
 import { isUuid } from "../platform/uuid";
@@ -14,15 +15,17 @@ export const PERSON_NAME_FIELD = "Имя";
  */
 export async function profileNameForTail(db: Database, ownerId: string): Promise<string | null> {
   if (!isUuid(ownerId)) return null;
-  const [person] = await db.select({ name: people.displayName, channel: people.channel }).from(people).where(eq(people.id, ownerId));
+  // Чат мессенджера, склеенный с веб-карточкой, принадлежит общему человеку (`chat_owner_id`)
+  const personId = await personIdOfOwner(db, ownerId);
+  const [person] = await db.select({ name: people.displayName, channel: people.channel }).from(people).where(eq(people.id, personId));
   if (!person?.name || person.channel === "web") return null;
-  return (await cardName(db, ownerId)) === null ? person.name : null;
+  return (await cardName(db, personId)) === null ? person.name : null;
 }
 
 /** Как человек сказал к нему обращаться: поле «Имя» карточки. Не заполнено или чат не человека — `null`. */
 async function cardName(db: Database, ownerId: string): Promise<string | null> {
   if (!isUuid(ownerId)) return null;
-  const [person] = await db.select({ values: people.fieldValues }).from(people).where(eq(people.id, ownerId));
+  const [person] = await db.select({ values: people.fieldValues }).from(people).where(eq(people.id, await personIdOfOwner(db, ownerId)));
   if (!person) return null;
   const nameFields = await db.select({ id: fields.id }).from(fields).where(and(eq(fields.name, PERSON_NAME_FIELD), isNull(fields.deletedAt)));
   for (const { id } of nameFields) {

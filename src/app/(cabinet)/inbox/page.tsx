@@ -32,6 +32,7 @@ const OUTBOUND_AUTHORS: Record<OutboundKind, string> = {
   outreach: "Консультант, первым",
   autoreply: "Автоответ",
   manual_reply: "Вы",
+  call_cancel: "Вы, отмена созвона",
   mailing: "Рассылка",
   menu: "Меню",
   system: "Бот",

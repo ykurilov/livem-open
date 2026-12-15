@@ -36,6 +36,7 @@ const columns: DataTableColumn<KnowledgeBaseListItem>[] = [
               <Link href={`/lead-magnets/${lead.id}`} className="app-focus underline">
                 {lead.name}
               </Link>
+              {lead.inPublished ? null : <span className="text-[var(--yk-muted)]"> — только в черновике, клиентам заработает после публикации</span>}
             </li>
           ))}
         </ul>
@@ -53,7 +54,7 @@ export default async function Page() {
       <PageHeader title="База знаний" action={<AddKnowledgeButton targets={leadMagnets.map(({ id, name }) => ({ id, name }))} />} tabs={<SectionTabs label="Разделы «Базы знаний»" tabs={KNOWLEDGE_TABS} />} />
       <p className="app-muted mb-4">
         Тексты, на которые консультант опирается в ответах: транскрипты курсов, частые вопросы и ответы на них. Консультант получает базу целиком,
-        только когда она подключена к лидмагниту: отметьте лидмагниты при загрузке или подключите базу на вкладке «Настройки» лидмагнита. Файл,
+        только когда она подключена к лидмагниту и версия с ней опубликована: отметьте лидмагниты при загрузке или подключите базу на вкладке «Настройки» лидмагнита. Файл,
         отправленный в чат конструктора, становится базой и подключается к этому лидмагниту сам. На один лидмагнит помещается до{" "}
         {formatChars(KNOWLEDGE_MAX_CHARS)} знаков.
       </p>

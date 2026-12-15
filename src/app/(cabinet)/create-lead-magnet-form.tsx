@@ -1,10 +1,11 @@
 "use client";
 
 import { PlusIcon, XIcon } from "@phosphor-icons/react";
-import { useRef, useState } from "react";
-import { useFormStatus } from "react-dom";
+import { useActionState, useRef, useState } from "react";
 import { PageHeader } from "@/ui";
-import { Button, Field, Input } from "@/ui/primitives";
+import { keepingFormOnSendFailure } from "@/ui/form-upload";
+import { Alert, Button, Field, Input } from "@/ui/primitives";
+import { submitKeepingFields } from "@/ui/submit-keeping-fields";
 import { createLeadMagnetAction } from "./lead-magnets/actions";
 
 /**
@@ -21,6 +22,14 @@ export function LeadMagnetsHeaderWithCreate(props: { requestId: string; startOpe
   const [name, setName] = useState("");
   const [cardDescription, setCardDescription] = useState("");
   const nameRef = useRef<HTMLInputElement>(null);
+  // Сбой связи показывается у полей, набранное остаётся; успех уводит на страницу нового лидмагнита
+  const [state, create, creating] = useActionState<{ error?: string }, FormData>(
+    keepingFormOnSendFailure(async (_previous, formData) => {
+      await createLeadMagnetAction(formData);
+      return {};
+    }),
+    {},
+  );
 
   return (
     <>
@@ -36,10 +45,9 @@ export function LeadMagnetsHeaderWithCreate(props: { requestId: string; startOpe
       />
       {open ? (
         <form
-          action={createLeadMagnetAction}
           noValidate
           onSubmit={(event) => {
-            if (nameRef.current?.value.trim()) return;
+            if (nameRef.current?.value.trim()) return submitKeepingFields(create)(event);
             event.preventDefault();
             setNameError("Напишите название лидмагнита");
             nameRef.current?.focus();
@@ -66,7 +74,9 @@ export function LeadMagnetsHeaderWithCreate(props: { requestId: string; startOpe
           </Field>
           {/* Кнопки на одной высоте с полями: отступ под подпись поля */}
           <div className="flex gap-[var(--yk-space-2)] sm:mt-[1.6rem]">
-            <CreateButton />
+            <Button type="submit" loading={creating}>
+              {creating ? "Создаю…" : "Создать"}
+            </Button>
             {props.startOpen ? null : (
               <Button
                 variant="secondary"
@@ -79,17 +89,9 @@ export function LeadMagnetsHeaderWithCreate(props: { requestId: string; startOpe
               </Button>
             )}
           </div>
+          {state.error ? <Alert variant="danger" title={state.error} className="w-full" /> : null}
         </form>
       ) : null}
     </>
-  );
-}
-
-function CreateButton() {
-  const { pending } = useFormStatus();
-  return (
-    <Button type="submit" loading={pending}>
-      {pending ? "Создаю…" : "Создать"}
-    </Button>
   );
 }

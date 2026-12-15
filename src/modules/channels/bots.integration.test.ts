@@ -5,7 +5,7 @@ import type { AlertService } from "../alerts";
 import { createTestDatabase, type TestDatabase } from "../../../tests/integration/db-helper";
 import { createTokenCipher } from "../platform/crypto";
 import type { JobEnqueuer } from "../platform/queue";
-import { createBotService, type BotService } from "./bots";
+import { createBotService, findBotWithCredentials, type BotService } from "./bots";
 import { FakeChannel } from "./fake";
 import { createTelegramAdapter } from "./telegram/adapter";
 import { FakeTelegramApi, getUpdatesConflict, telegramError, webhookInfo } from "./telegram/fake-telegram-api";
@@ -235,6 +235,40 @@ describe("подключение бота", () => {
     expect(row).toMatchObject({ status: "error", statusError: "Unauthorized" });
     expect(cipher.decrypt(row?.tokenEncrypted ?? "")).toBe("fake-alpha");
     expect(alerts.resolve).not.toHaveBeenCalled();
+  });
+
+  it("удалённого бота можно подключить заново: подтверждение адреса идёт в вебхук, который удалённого бота не принимает", async () => {
+    const first = await service.connectBot({ channel: "telegram", token: "fake-alpha" });
+    if (!first.ok) throw new Error(first.error);
+    expect(await service.deleteBot(first.bot.id)).toEqual({ ok: true });
+    await database.db.update(bots).set({ failureKind: "temporary", checkFailures: 3 }).where(eq(bots.id, first.bot.id));
+    // Как ВК: во время connect мессенджер стучится на наш адрес, а вебхук ищет бота так же, как acceptWebhook
+    channel.connect = async (credentials) => {
+      if (!(await findBotWithCredentials(database.db, cipher, credentials.id))) throw new Error("ВК не подтвердил адрес сервера");
+    };
+
+    const again = await service.connectBot({ channel: "telegram", token: "fake-alpha" });
+
+    expect(again.ok).toBe(true);
+    const [row] = await allBots();
+    expect(row).toMatchObject({ id: first.bot.id, status: "ok", statusError: null, deletedAt: null, failureKind: null, checkFailures: 0 });
+  });
+
+  it("удалённого бота подключить заново не удалось — он остаётся удалённым", async () => {
+    const first = await service.connectBot({ channel: "telegram", token: "fake-alpha" });
+    if (!first.ok) throw new Error(first.error);
+    await service.deleteBot(first.bot.id);
+    channel.connect = async () => {
+      throw new Error("ВК не подтвердил адрес сервера");
+    };
+
+    const again = await service.connectBot({ channel: "telegram", token: "fake-alpha-new" });
+
+    expect(again.ok).toBe(false);
+    const [row] = await allBots();
+    expect(row?.deletedAt).not.toBeNull();
+    expect(cipher.decrypt(row?.tokenEncrypted ?? "")).toBe("fake-alpha");
+    expect(await service.listBots()).toEqual([]);
   });
 
   it("мессенджер без адаптера: честное сообщение", async () => {

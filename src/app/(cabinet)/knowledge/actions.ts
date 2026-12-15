@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { requireUser } from "@/modules/access";
 import { createKnowledgeBaseFor } from "@/modules/constructor";
 import { InvalidKnowledgeError, deleteKnowledgeBase, editKnowledgeBase, type KnowledgeFile } from "@/modules/knowledge";
+import { LeadMagnetNotFoundError } from "@/modules/lead-magnets";
 import { systemClock } from "@/modules/platform/clock";
 import { getDatabase } from "@/modules/platform/db";
 import { isUuid } from "@/modules/platform/uuid";
@@ -39,6 +40,8 @@ export async function saveKnowledgeAction(baseId: string | null, _previous: Know
     else await editKnowledgeBase(db, baseId, { title, ...(file && { file }) });
   } catch (error) {
     if (error instanceof InvalidKnowledgeError) return { error: error.message };
+    // Отмеченный лидмагнит успели удалить в другой вкладке
+    if (error instanceof LeadMagnetNotFoundError) return { error: "Один из отмеченных лидмагнитов не найден — возможно, его удалили. Обновите страницу" };
     throw error;
   }
   revalidatePath("/knowledge");

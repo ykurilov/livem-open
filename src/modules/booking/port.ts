@@ -1,7 +1,8 @@
 import type { Clock } from "../platform/clock";
 import type { Database } from "../platform/db";
-import { bookCall, cancelCall, currentBookingOf, freeCallTimes, rescheduleCall, type CallParty } from "./bookings";
+import { bookCall, cancelCall, currentBookingOf, freeCallTimes, futureBookingsOf, rescheduleCall, type CallParty } from "./bookings";
 import { readCallCalendar } from "./calendar";
+import { callReminderExpected } from "./notices";
 import type { CallBookingRow } from "./schema";
 import type { CallBookingPort } from "./tool";
 
@@ -36,11 +37,11 @@ export function createCallBookingPort(deps: CallBookingPortDependencies): CallBo
     }
   };
   return {
-    async freeTimes(chat) {
+    async freeTimes(chat, from) {
       const now = deps.clock.now();
-      const [free, found] = await Promise.all([freeCallTimes(deps.db, { now }), deps.partyOf(chat)]);
-      const booking = found ? await currentBookingOf(deps.db, found.party, now) : null;
-      return { ...free, booking };
+      const [free, found] = await Promise.all([freeCallTimes(deps.db, { now, ...(from && { fromLocalDate: from }) }), deps.partyOf(chat)]);
+      const bookings = found ? await futureBookingsOf(deps.db, found.party, now) : [];
+      return { ...free, bookings };
     },
     async book(chat, start) {
       const { party, meetingLink } = await requireParty(chat);
@@ -52,20 +53,20 @@ export function createCallBookingPort(deps: CallBookingPortDependencies): CallBo
         return { ok: false, reason: result.reason, timeZone, ...(booking && { booking }) };
       }
       await afterChange({ kind: "booked", booking: result.booking }, chat);
-      return { ok: true, booking: result.booking, timeZone };
+      return { ok: true, booking: result.booking, timeZone, reminder: callReminderExpected(result.booking) };
     },
-    async reschedule(chat, start) {
+    async reschedule(chat, start, bookingId) {
       const { party } = await requireParty(chat);
-      const result = await rescheduleCall(deps.db, { party, localStart: start, now: deps.clock.now() });
+      const result = await rescheduleCall(deps.db, { party, localStart: start, now: deps.clock.now(), ...(bookingId && { bookingId }) });
       const { timeZone } = await readCallCalendar(deps.db);
       if (!result.ok) return { ok: false, reason: result.reason, timeZone };
       await afterChange({ kind: "rescheduled", booking: result.booking, previous: result.previous }, chat);
-      return { ok: true, booking: result.booking, timeZone };
+      return { ok: true, booking: result.booking, timeZone, reminder: callReminderExpected(result.booking) };
     },
-    async cancel(chat) {
+    async cancel(chat, bookingId) {
       const { party } = await requireParty(chat);
-      const result = await cancelCall(deps.db, { party, now: deps.clock.now() });
-      if (!result.ok) return { ok: false };
+      const result = await cancelCall(deps.db, { party, now: deps.clock.now(), ...(bookingId && { bookingId }) });
+      if (!result.ok) return { ok: false, reason: result.reason };
       await afterChange({ kind: "cancelled", booking: result.booking }, chat);
       return { ok: true };
     },

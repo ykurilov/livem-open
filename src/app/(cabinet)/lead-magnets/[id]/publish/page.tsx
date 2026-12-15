@@ -87,6 +87,7 @@ export default async function PublishPage({ params }: { params: Promise<{ id: st
             view={{
               total: migration.total,
               pending: migration.pending,
+              termEnded: migration.termEnded,
               targets: migration.targets,
               groups: migration.groups.map((group) => ({ ...group, versionAt: group.versionAt.toISOString() })),
             }}

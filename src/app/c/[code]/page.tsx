@@ -7,7 +7,7 @@ import { getDatabase } from "@/modules/platform/db";
 import { systemClock } from "@/modules/platform/clock";
 import { voiceConfigured } from "@/modules/voice/relay-options";
 import { createChannelAdapters } from "@/modules/channels";
-import { pagesPerAddress, readWebChat, webChatCanStartOver, takeWebChatLimit, webChatElsewhere, webChatMessengerHandoff, webChatPhotosAccepted, webChatTitle, webChatVoiceInput } from "@/modules/web-chat";
+import { NOTIFICATION_PARAM, pagesPerAddress, readWebChat, webChatCanStartOver, takeWebChatLimit, webChatElsewhere, webChatMessengerHandoff, webChatOtherChat, webChatPhotosAccepted, webChatTitle, webChatVoiceInput } from "@/modules/web-chat";
 import { clientAddress, currentVisitor } from "@/modules/web-chat/server";
 import { TooManyAttempts } from "./too-many-attempts";
 import { WebChat } from "./web-chat";
@@ -48,9 +48,9 @@ export default async function WebChatPage({ params, searchParams }: Props) {
   const { code } = await params;
   const visitor = await currentVisitor();
   // Старое уведомление другого лидмагнита: человек с тех пор перешёл по другой ссылке — ведём в текущий разговор, а не
-  // начинаем тот заново, бросая этот
+  // начинаем тот заново, бросая этот. Признак уведомления едет дальше: законченную программу и там заново не начинаем
   if ((await searchParams).from === "notification" && visitor?.lastCode && visitor.lastCode !== code)
-    redirect(`/c/${encodeURIComponent(visitor.lastCode)}`);
+    redirect(`/c/${encodeURIComponent(visitor.lastCode)}?${NOTIFICATION_PARAM}`);
   const page = await pageTitle(code);
   if (page.kind === "not_found") notFound();
   if (page.kind === "limited")
@@ -58,9 +58,12 @@ export default async function WebChatPage({ params, searchParams }: Props) {
   // Снятый лидмагнит, а идёт разговор другого: общая лента под этим названием читалась бы как чужая — только переход
   const elsewhere = visitor ? await webChatElsewhere(getDatabase().db, code, visitor, systemClock.now()) : null;
   // Вернувшийся посетитель видит свою переписку сразу со страницей, без двух запросов после загрузки скриптов
-  const initialItems = visitor && !elsewhere ? await readWebChat(getDatabase().db, systemClock, visitor) : [];
   // Разговор ушёл в мессенджер или агент показал кнопки: вместо поля ввода — они, сразу со страницей
-  const handoff = visitor && !elsewhere ? await webChatMessengerHandoff(getDatabase().db, createChannelAdapters(), visitor, code) : null;
+  const messengerHandoff = visitor && !elsewhere ? await webChatMessengerHandoff(getDatabase().db, createChannelAdapters(), visitor, code) : null;
+  // Из мессенджера человек снова открыл в веб-чате другой лидмагнит: общая лента — его, а не перешедшего разговора под этим названием
+  const otherChat = visitor && messengerHandoff ? await webChatOtherChat(getDatabase().db, code, visitor, systemClock.now(), messengerHandoff) : null;
+  const handoff = otherChat ? null : messengerHandoff;
+  const initialItems = visitor && !elsewhere && !otherChat ? await readWebChat(getDatabase().db, systemClock, visitor) : [];
   // Микрофон — только когда голос включён у лидмагнита и на сервере есть ключ Soniox
   const voice = !elsewhere && voiceConfigured() && (await webChatVoiceInput(getDatabase().db, code));
   // Кнопка фото — только когда лидмагнит принимает картинки клиента

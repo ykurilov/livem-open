@@ -474,8 +474,71 @@
     {
       "idx": 67,
       "version": "7",
+      "when": 1797305643541,
+      "tag": "0067_alert_sent_at",
+      "breakpoints": true
+    },
+    {
+      "idx": 68,
+      "version": "7",
+      "when": 1797305644541,
+      "tag": "0068_web_chat_outbound_visitors",
+      "breakpoints": true
+    },
+    {
+      "idx": 69,
+      "version": "7",
+      "when": 1797305645541,
+      "tag": "0069_call_booking_effects",
+      "breakpoints": true
+    },
+    {
+      "idx": 70,
+      "version": "7",
+      "when": 1797305646541,
+      "tag": "0070_call_booking_event_claim",
+      "breakpoints": true
+    },
+    {
+      "idx": 71,
+      "version": "7",
+      "when": 1797305647541,
+      "tag": "0071_web_chat_resume_code_used",
+      "breakpoints": true
+    },
+    {
+      "idx": 72,
+      "version": "7",
+      "when": 1797305648541,
+      "tag": "0072_passages_started_over",
+      "breakpoints": true
+    },
+    {
+      "idx": 73,
+      "version": "7",
+      "when": 1797305649541,
+      "tag": "0073_mailing_alerts_pending",
+      "breakpoints": true
+    },
+    {
+      "idx": 74,
+      "version": "7",
+      "when": 1797305650541,
+      "tag": "0074_senler_subscribe_attempts",
+      "breakpoints": true
+    },
+    {
+      "idx": 75,
+      "version": "7",
+      "when": 1797305651541,
+      "tag": "0075_mailing_test_sent_at",
+      "breakpoints": true
+    },
+    {
+      "idx": 76,
+      "version": "7",
       "when": 1793256194999,
-      "tag": "0067_password_accounts",
+      "tag": "0076_password_accounts",
       "breakpoints": true
     }
   ]

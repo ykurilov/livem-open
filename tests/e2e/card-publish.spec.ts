@@ -66,6 +66,8 @@ test("публикация из карточки: подсказки и «Опу
     await expect(dialog.getByText("Бот подключён"), "подсказка «нажмите „Опубликовать“» после публикации не нужна").toBeHidden();
 
     await dialog.getByRole("button", { name: "Снять с публикации" }).click();
+    // Одно нажатие не снимает: нужно подтверждение
+    await dialog.getByRole("button", { name: "Да, снять" }).click();
     await expect(dialog.getByText("Снято с публикации", { exact: true }), "итог снятия виден в окне").toBeVisible({ timeout: 30_000 });
     await expect(dialog.getByRole("button", { name: "Опубликовать", exact: true })).toBeVisible();
     await expect(dialog.getByText("Опубликовано", { exact: true }), "после снятия с публикации").toBeHidden();

@@ -22,6 +22,8 @@ const CONNECTION_WAIT_MS = 15_000;
 
 export function connectDatabase(connectionString: string, options: { poolSize?: number; connectionWaitMs?: number } = {}): DatabaseConnection {
   const pool = new Pool({ connectionString, max: options.poolSize ?? 10, connectionTimeoutMillis: options.connectionWaitMs ?? CONNECTION_WAIT_MS });
+  // Оборвалось простаивающее соединение (перезапуск базы, сеть): без обработчика процесс падает, а пул сам откроет новое
+  pool.on("error", (error) => console.error("Соединение с базой оборвалось:", error.message));
   return { db: drizzle(pool), pool, close: () => pool.end() };
 }
 

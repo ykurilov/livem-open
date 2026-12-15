@@ -25,22 +25,29 @@ export function previewFlowTestConnection(input: {
   leadMagnetId: string;
   renderChat(chatId: string, options: { noticeLines: FlowNoticeLines }): ReactNode;
   onRestarted(): void;
+  /** Перемотка часов или «Начать заново»: уже запрошенный «Автоответ» относился к прежнему разговору. */
+  onChanged(): void;
 }): FlowTestChatConnection {
   let opened = false;
+  const timeZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
+  // Отметка — до запроса: пока перемотка в пути, ответ, который модель дописывает, к месту уже не придёт
+  const changing = <Result>(path: string, body: unknown) => {
+    input.onChanged();
+    return post<Result>(path, body);
+  };
   return {
     async start() {
       const restart = opened;
       opened = true;
+      if (restart) input.onChanged();
       const result = await post<{ chatId: string }>("flow-test/start", { leadMagnetId: input.leadMagnetId, ...(restart && { restart: true }) });
       if (restart) input.onRestarted();
       return result;
     },
     // Пояс браузера: по нему дни тестового разговора, если эксперт ещё не писал
-    advance: (chatId, ms) => post(`${chatId}/flow-test/advance`, { ms, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
-    advanceToNextDay: (chatId) =>
-      post(`${chatId}/flow-test/advance`, { to: "next_day_start", timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
-    advanceToNextFirstMessage: (chatId) =>
-      post(`${chatId}/flow-test/advance`, { to: "next_first_message", timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
+    advance: (chatId, ms) => changing(`${chatId}/flow-test/advance`, { ms, timeZone: timeZone() }),
+    advanceToNextDay: (chatId) => changing(`${chatId}/flow-test/advance`, { to: "next_day_start", timeZone: timeZone() }),
+    advanceToNextFirstMessage: (chatId) => changing(`${chatId}/flow-test/advance`, { to: "next_first_message", timeZone: timeZone() }),
     readRun: async (chatId) => (await post<{ run: Awaited<ReturnType<FlowTestChatConnection["readRun"]>> }>(`${chatId}/flow-test/run`, {})).run,
     renderChat: input.renderChat,
   };

@@ -2,6 +2,7 @@ import type { ChatStorage } from "@ykurilov/agent-chat-core";
 import { and, count, eq, gte, isNotNull, ne, sql } from "drizzle-orm";
 import type { AlertKind, AlertService } from "../alerts";
 import { alerts } from "../alerts/schema";
+import { conversationGoesOnSql } from "../conversations/after-end";
 import { passages } from "../conversations/schema";
 import type { Clock } from "../platform/clock";
 import type { Database, DatabaseExecutor } from "../platform/db";
@@ -135,7 +136,7 @@ export async function readSpendingOverview(deps: BudgetDependencies): Promise<Sp
     deps.db
       .select({ total: count() })
       .from(passages)
-      .where(and(isNotNull(passages.budgetPausedAt), eq(passages.status, "active"))),
+      .where(and(isNotNull(passages.budgetPausedAt), conversationGoesOnSql())),
     deps.db
       .select({ acknowledgedAt: alerts.acknowledgedAt })
       .from(alerts)

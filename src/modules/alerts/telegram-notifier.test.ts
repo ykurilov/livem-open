@@ -16,6 +16,36 @@ describe("отправитель тревог в Telegram", () => {
     expect(calls).toEqual([{ url: "https://proxy.test/tg/bot9:tok/sendMessage", body: { chat_id: "42", text: "Тревога" } }]);
   });
 
+  it("тревога длиннее предела Telegram (4096 знаков) уходит обрезанной с многоточием", async () => {
+    const bodies: Array<{ text: string }> = [];
+    const notifier = createTelegramNotifier({
+      token: "9:tok",
+      fetch: async (_input, init) => {
+        bodies.push(JSON.parse(String(init?.body)));
+        return new Response("{}", { status: 200 });
+      },
+    });
+    await notifier.send("42", `Консультант молчит. ${"<html>ошибка провайдера</html>".repeat(300)}`);
+    const sent = bodies[0]!.text;
+    expect(sent.length).toBeLessThanOrEqual(4096);
+    expect(sent.startsWith("Консультант молчит.")).toBe(true);
+    expect(sent.endsWith("…")).toBe(true);
+  });
+
+  it("тревога в пределе уходит как есть", async () => {
+    const bodies: Array<{ text: string }> = [];
+    const notifier = createTelegramNotifier({
+      token: "9:tok",
+      fetch: async (_input, init) => {
+        bodies.push(JSON.parse(String(init?.body)));
+        return new Response("{}", { status: 200 });
+      },
+    });
+    const text = "а".repeat(4000);
+    await notifier.send("42", text);
+    expect(bodies[0]!.text).toBe(text);
+  });
+
   it("с пропуском прокси шлёт X-Proxy-Token", async () => {
     let proxyToken: string | null = null;
     const notifier = createTelegramNotifier({

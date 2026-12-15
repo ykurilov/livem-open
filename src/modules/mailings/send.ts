@@ -1,6 +1,7 @@
-import { and, asc, eq, inArray, isNotNull, isNull, lt, min, or, sql } from "drizzle-orm";
-import type { AlertService } from "../alerts";
+import { and, asc, eq, gt, inArray, isNotNull, isNull, lt, min, or, sql } from "drizzle-orm";
+import type { AlertService, RaiseResult } from "../alerts";
 import { bots, enqueueOutbound, outboundMessages, type ChannelAdapters } from "../channels";
+import { conversationGoesOnSql } from "../conversations/after-end";
 import { passages } from "../conversations/schema";
 import { parsePeopleFilter } from "../people";
 import type { Clock } from "../platform/clock";
@@ -33,9 +34,17 @@ export const FINISH_CHECK_SECONDS = 15;
 export const BOT_DOWN_GRACE_MS = 15 * 60_000;
 /** Старт или порция опаздывают дольше этого — задача потерялась, а не просто ещё в пути. */
 export const MAILING_STUCK_AFTER_MS = 60_000;
+/** Сколько после конца рассылки подмётчик повторяет её неушедшие тревоги. */
+const ALERT_RETRY_MS = 24 * 60 * 60_000;
+/** Продолженный после конца разговор считается идущим, пока человек писал не раньше этого: рассылка его не перебивает. */
+export const CONTINUED_TALK_RECENT_MS = 2 * 60 * 60_000;
 export const MID_LEAD_MAGNET_SKIP_REASON = "Был посреди лидмагнита — рассылку не отправили, чтобы не мешать разговору";
 
-const preview = (text: string) => (text.length > 40 ? `${text.slice(0, 40)}…` : text);
+// По символам, а не по UTF-16: эмодзи на границе не режется пополам
+const preview = (text: string) => {
+  const chars = Array.from(text);
+  return chars.length > 40 ? `${chars.slice(0, 40).join("")}…` : text;
+};
 
 export function createMailingJobs(deps: MailingJobDependencies): MailingJobs {
   const { db, queue, clock } = deps;
@@ -72,9 +81,8 @@ export function createMailingJobs(deps: MailingJobDependencies): MailingJobs {
         await queue.enqueue("mailing-start", { mailingId }, { delaySeconds: outcome.waitSeconds });
         return;
       }
-      // Порция и при нуле получателей: она же и закончит рассылку
+      // Порция и при нуле получателей: она же и закончит рассылку и поднимет тревогу «никто не подошёл»
       await queue.enqueue("mailing-batch", { mailingId });
-      if (outcome.recipientCount === 0) await alertNobodyFound(outcome.started);
     },
 
     /**
@@ -107,7 +115,8 @@ export function createMailingJobs(deps: MailingJobDependencies): MailingJobs {
           .set({ botDownSince: null })
           .where(and(waiting, eq(mailingRecipients.botId, botId), isNotNull(mailingRecipients.botDownSince)));
         const rate = adapter.ratePerSecond;
-        // Получатели зафиксированы при старте, а до своей порции человек мог начать лидмагнит: посреди разговора рассылка не приходит
+        // Получатели зафиксированы при старте, а до своей порции человек мог начать лидмагнит: посреди разговора рассылка не приходит.
+        // Продолженный после конца разговор занят, только пока человек недавно писал: иначе вернувшиеся однажды выпали бы навсегда
         const candidates = await db
           .select({ personId: mailingRecipients.personId })
           .from(mailingRecipients)
@@ -120,7 +129,12 @@ export function createMailingJobs(deps: MailingJobDependencies): MailingJobs {
             : await db
                 .selectDistinct({ personId: passages.personId })
                 .from(passages)
-                .where(and(inArray(passages.personId, candidates.map((candidate) => candidate.personId)), eq(passages.status, "active")));
+                .where(
+                  and(
+                    inArray(passages.personId, candidates.map((candidate) => candidate.personId)),
+                    or(eq(passages.status, "active"), and(conversationGoesOnSql(), gt(passages.lastPersonMessageAt, new Date(clock.now().getTime() - CONTINUED_TALK_RECENT_MS)))),
+                  ),
+                );
         const skipped = busy.map((row) => row.personId);
         if (skipped.length > 0) {
           await db
@@ -158,10 +172,10 @@ export function createMailingJobs(deps: MailingJobDependencies): MailingJobs {
       if ((inFlight?.count ?? 0) + awaitingBot > 0) return scheduleBatch(mailingId, FINISH_CHECK_SECONDS);
       const finished = await db
         .update(mailings)
-        .set({ status: "done", finishedAt: clock.now(), batchDueAt: null })
+        .set({ status: "done", finishedAt: clock.now(), batchDueAt: null, alertsPending: true })
         .where(and(eq(mailings.id, mailingId), eq(mailings.status, "sending")))
         .returning({ id: mailings.id });
-      if (finished.length > 0) await alertAllSkipped(mailing);
+      if (finished.length > 0) await raiseFinishAlerts(mailing);
     },
 
     async sweep() {
@@ -176,16 +190,33 @@ export function createMailingJobs(deps: MailingJobDependencies): MailingJobs {
         .from(mailings)
         .where(and(eq(mailings.status, "scheduled"), lt(mailings.scheduledAt, overdue)));
       for (const { id } of lostStarts) await queue.enqueue("mailing-start", { mailingId: id });
+      // Тревоги о конце рассылки не ушли (Telegram тревог недоступен) — пробуем снова, пока не уйдут, в пределах суток
+      const unalerted = await db
+        .select()
+        .from(mailings)
+        .where(and(eq(mailings.status, "done"), eq(mailings.alertsPending, true), gt(mailings.finishedAt, new Date(clock.now().getTime() - ALERT_RETRY_MS))));
+      for (const mailing of unalerted) await raiseFinishAlerts(mailing);
       return lostBatches.length + lostStarts.length;
     },
   };
+
+  /** Тревоги о закончившейся рассылке. Все ушли или не нужны — отметка снята; хоть одна не ушла — её повторит подмётчик. */
+  async function raiseFinishAlerts(mailing: typeof mailings.$inferSelect): Promise<void> {
+    const results = [
+      mailing.recipientCount === 0 ? await alertNobodyFound(mailing) : null,
+      await alertAllSkipped(mailing),
+      await alertNoneDelivered(mailing),
+    ];
+    if (results.some((result) => result?.status === "failed")) return;
+    await db.update(mailings).set({ alertsPending: false }).where(eq(mailings.id, mailing.id));
+  }
 
   /**
    * При старте под условие «Кому» никто не подошёл: после планирования удалили поле или бота из условия, люди ушли.
    * Рассылка закончится «отправлена» никому — эксперт должен узнать об этом сразу, а не от тишины.
    */
-  async function alertNobodyFound(mailing: typeof mailings.$inferSelect): Promise<void> {
-    await deps.alerts.raise(
+  async function alertNobodyFound(mailing: typeof mailings.$inferSelect): Promise<RaiseResult> {
+    return deps.alerts.raise(
       "delivery_failed",
       `Рассылка «${preview(mailing.text)}» никому не ушла: при запуске под условие «Кому» не подошёл ни один человек. Возможно, после планирования удалили поле или бота из условия. Проверьте условие и создайте рассылку заново.`,
       `mailing:${mailing.id}:empty`,
@@ -196,7 +227,7 @@ export function createMailingJobs(deps: MailingJobDependencies): MailingJobs {
    * Получатели были, но все к своей порции оказались посреди лидмагнита: рассылка «Готово», а не ушла никому.
    * Если не дошло кому-то из-за бота, о боте уже есть своя тревога (удалённого бота эксперт удалил сам).
    */
-  async function alertAllSkipped(mailing: typeof mailings.$inferSelect): Promise<void> {
+  async function alertAllSkipped(mailing: typeof mailings.$inferSelect): Promise<RaiseResult | null> {
     const [counts] = await db
       .select({
         total: sql<number>`count(*)::int`,
@@ -204,11 +235,33 @@ export function createMailingJobs(deps: MailingJobDependencies): MailingJobs {
       })
       .from(mailingRecipients)
       .where(eq(mailingRecipients.mailingId, mailing.id));
-    if (!counts || counts.total === 0 || counts.skipped < counts.total) return;
-    await deps.alerts.raise(
+    if (!counts || counts.total === 0 || counts.skipped < counts.total) return null;
+    return deps.alerts.raise(
       "delivery_failed",
       `Рассылка «${preview(mailing.text)}» никому не ушла: все ${counts.total} чел. к отправке были посреди лидмагнита, и рассылка не стала мешать разговору. Если она ещё нужна, отправьте её заново позже.`,
       `mailing:${mailing.id}:all-skipped`,
+    );
+  }
+
+  /**
+   * Рассылка ушла в мессенджер, но не дошла ни до кого: все заблокировали бота или мессенджер отказал каждому.
+   * Без тревоги эксперт видит «Готово» и думает, что люди её прочли. Причины, о которых он уже знает, тревогу не поднимают:
+   * пропуск посреди лидмагнита (своя тревога), отключённый или удалённый бот (пометка получателя `error`).
+   */
+  async function alertNoneDelivered(mailing: typeof mailings.$inferSelect): Promise<RaiseResult | null> {
+    const [counts] = await db
+      .select({
+        sent: sql<number>`(count(*) filter (where ${outboundMessages.status} = 'sent'))::int`,
+        undelivered: sql<number>`(count(*) filter (where ${outboundMessages.status} in ('failed', 'blocked') and ${mailingRecipients.error} is null))::int`,
+      })
+      .from(mailingRecipients)
+      .leftJoin(outboundMessages, eq(outboundMessages.id, mailingRecipients.outboundMessageId))
+      .where(eq(mailingRecipients.mailingId, mailing.id));
+    if (!counts || counts.sent > 0 || counts.undelivered === 0) return null;
+    return deps.alerts.raise(
+      "delivery_failed",
+      `Рассылка «${preview(mailing.text)}» никому не дошла: мессенджер не доставил её ни одному из ${counts.undelivered} чел. Чаще всего так бывает, когда люди заблокировали бота. Причины по каждому — в отчёте рассылки.`,
+      `mailing:${mailing.id}:none-sent`,
     );
   }
 

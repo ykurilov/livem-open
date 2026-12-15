@@ -3,6 +3,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
 import { createTestDatabase, type TestDatabase } from "../../../tests/integration/db-helper";
 import { bots } from "../channels/schema";
+import { clientCardFieldOf } from "../flows";
+import { createLeadMagnet, getLeadMagnet, saveDraft } from "../lead-magnets";
 import { InvalidFieldError, createField, deleteField, getFields, listFields, renameField } from "./fields";
 import { getPerson, rememberAboutPerson } from "./people";
 import { fields, people } from "./schema";
@@ -125,6 +127,21 @@ describe("переименование поля", () => {
     expect(renamed).toMatchObject({ id: field.id, name: newName, type: "boolean" });
     expect((await getFields(database.db, [field.id]))[0]!.name).toBe(newName);
     expect((await getPerson(database.db, personId))!.fieldValues).toEqual({ [field.id]: true });
+  });
+
+  it("новое имя доходит до карточки клиента в черновиках лидмагнитов: на доске и в следующей публикации", async () => {
+    const field = await createField(database.db, { name: unique("Бюджет"), type: "number", description: "Сколько готов вложить" });
+    const lead = await createLeadMagnet(database.db, { name: unique("Курс") });
+    const draft = (await getLeadMagnet(database.db, lead.id))!.draft;
+    await saveDraft(database.db, lead.id, { ...draft, fieldIds: [field.id], flow: { ...draft.flow, clientCard: [{ ...clientCardFieldOf(field), refreshAfterMonths: 6 }] } }, "manual");
+    const before = (await getLeadMagnet(database.db, lead.id))!;
+
+    const newName = unique("Бюджет на курс");
+    await renameField(database.db, field.id, newName);
+
+    const after = (await getLeadMagnet(database.db, lead.id))!;
+    expect(after.draft.flow.clientCard).toEqual([{ ...clientCardFieldOf({ ...field, name: newName }), refreshAfterMonths: 6 }]);
+    expect(after.draftVersionId).not.toBe(before.draftVersionId);
   });
 
   it("имя занято другим полем (без учёта регистра) или пустое — ошибка", async () => {

@@ -1,7 +1,7 @@
 import { desc, eq, isNotNull, sql } from "drizzle-orm";
 import { passages } from "../conversations/schema";
 import type { DatabaseExecutor } from "../platform/db";
-import { linkOrdersByEmail, markPurchased, ordersOfPassage } from "./orders";
+import { hasEverPaid, linkOrdersByEmail, markPurchased, ordersOfPassage } from "./orders";
 import { congratulationInAnswer, outboundExists, REMINDER_CLAIM_MS, schedulePaymentReminder, settleOrderReactions, type PurchaseDependencies } from "./reactions";
 import { productOrders } from "./schema";
 import { purchaseTailLine } from "./tail";
@@ -20,7 +20,7 @@ export function passagePurchasePort(deps: PurchaseDependencies): PurchasePort {
   const { db, clock } = deps;
   const passageOf = async (chatId: string) => {
     const [row] = await db
-      .select({ id: passages.id, purchasedAt: passages.purchasedAt, congratulatedAt: passages.purchaseCongratulatedAt, paymentEmail: passages.paymentEmail })
+      .select({ id: passages.id, purchasedAt: passages.purchasedAt, paymentEmail: passages.paymentEmail })
       .from(passages)
       .where(eq(passages.chatId, chatId));
     return row ?? null;
@@ -40,21 +40,26 @@ export function passagePurchasePort(deps: PurchaseDependencies): PurchasePort {
     async check(chatId, email): Promise<PaymentCheck> {
       const passage = await passageOf(chatId);
       if (!passage) return email ? { kind: "not_found", email } : { kind: "need_email" };
-      if (passage.congratulatedAt) return { kind: "already_congratulated" };
       const linked = email ? await linkOrdersByEmail(db, { passageId: passage.id, email, at: clock.now() }) : [];
       // Заказы и покупка — свежие, под замком прохождения, как у реакции на заказ: обработанный возврат покупку не вернёт
-      const { paid, unpaid, purchased, firstTime } = await db.transaction(async (tx) => {
-        const [locked] = await tx.select({ purchasedAt: passages.purchasedAt }).from(passages).where(eq(passages.id, passage.id)).for("update");
+      // Отметку поздравления тоже читаем под замком: задача поздравления могла поставить её, пока сверка ждала замка
+      const { paid, unpaid, purchased, firstTime, congratulated } = await db.transaction(async (tx) => {
+        const [locked] = await tx
+          .select({ purchasedAt: passages.purchasedAt, congratulatedAt: passages.purchaseCongratulatedAt })
+          .from(passages)
+          .where(eq(passages.id, passage.id))
+          .for("update");
         const orders = await ordersOfPassage(tx, passage.id);
         const marked = orders.paid && !locked?.purchasedAt ? await markPurchased(tx, passage.id, clock.now()) : false;
-        return { ...orders, purchased: Boolean(locked?.purchasedAt || orders.paid), firstTime: marked };
+        return { ...orders, purchased: Boolean(locked?.purchasedAt || orders.paid), firstTime: marked, congratulated: Boolean(locked?.congratulatedAt) };
       });
       // Метки реакций снимаются после того, что сделала сверка: упала раньше — повтор сверки или подмётчик доведёт
       const handled = [...linked, ...[paid, unpaid].filter((order) => order !== null)];
       if (purchased) {
-        await congratulationInAnswer(deps, passage.id);
+        // Поздравление было — второго не надо. После возврата покупки нет: ответ ниже, честный
+        if (!congratulated) await congratulationInAnswer(deps, passage.id);
         await settleOrderReactions(db, handled);
-        return { kind: "paid", product: paid?.offerTitle ?? null, firstTime };
+        return congratulated ? { kind: "already_congratulated" } : { kind: "paid", product: paid?.offerTitle ?? null, firstTime };
       }
       if (unpaid) {
         if (unpaid.reactionPendingAt) await schedulePaymentReminder(deps, passage.id);
@@ -62,6 +67,7 @@ export function passagePurchasePort(deps: PurchaseDependencies): PurchasePort {
         return { kind: "unpaid_order" };
       }
       await settleOrderReactions(db, handled);
+      if (await hasEverPaid(db, passage.id)) return { kind: "refunded" };
       const known = email ?? passage.paymentEmail;
       return known ? { kind: "not_found", email: known } : { kind: "need_email" };
     },

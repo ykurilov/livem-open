@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { index, integer, jsonb, primaryKey, text, timestamp, uuid } from "drizzle-orm/pg-core";
+import { boolean, index, integer, jsonb, primaryKey, text, timestamp, uuid } from "drizzle-orm/pg-core";
 import type { PeopleFilter } from "../people/filters";
 import { appSchema } from "../platform/app-schema";
 
@@ -20,6 +20,8 @@ export const mailings = appSchema.table("mailings", {
   status: text("status").$type<MailingStatus>().notNull().default("draft"),
   /** Кому ушла последняя проба «Отправить себе» — выбирается в следующий раз сам. */
   testPersonId: uuid("test_person_id"),
+  /** Когда эта проба ушла: адресата берут по ней, а не по времени создания рассылки и не по простому сохранению черновика. */
+  testSentAt: timestamp("test_sent_at", { withTimezone: true }),
   /** Сколько людей зафиксировано при старте. */
   recipientCount: integer("recipient_count").notNull().default(0),
   startedAt: timestamp("started_at", { withTimezone: true }),
@@ -29,6 +31,8 @@ export const mailings = appSchema.table("mailings", {
    */
   batchDueAt: timestamp("batch_due_at", { withTimezone: true }),
   finishedAt: timestamp("finished_at", { withTimezone: true }),
+  /** Рассылка закончилась, а её тревоги (никто не подошёл, никому не дошла) ещё не ушли: их повторит подмётчик. */
+  alertsPending: boolean("alerts_pending").notNull().default(false),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 

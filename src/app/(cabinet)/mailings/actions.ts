@@ -132,14 +132,16 @@ export async function cancelMailingAction(id: string, _previous: MailingFormStat
 export async function restoreCancelledMailingAction(id: string, _previous: MailingFormState): Promise<MailingFormState> {
   await requireUser();
   if (!isUuid(id)) redirect("/mailings");
+  let restored = true;
   try {
     await restoreCancelledMailing({ db: getDatabase().db }, id);
   } catch (error) {
     if (!(error instanceof MailingError)) throw error;
-    // Уже не отменённая (вернули в соседней вкладке): страница покажет её настоящее состояние
+    // Уже не отменённая (вернули в соседней вкладке): страница покажет её настоящее состояние, без «вернули»
+    restored = false;
   }
   revalidatePath("/mailings");
-  redirect(`/mailings/${id}?done=restore`);
+  redirect(restored ? `/mailings/${id}?done=restore` : `/mailings/${id}`);
 }
 
 /** Сколько знаков имени принимает поиск «Кому прислать пробу». */

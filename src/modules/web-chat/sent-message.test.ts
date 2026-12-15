@@ -32,4 +32,27 @@ describe("сообщение посетителя из запроса", () => {
     const request = new Request(URL_, { method: "POST", body: "x", headers: { "content-type": "multipart/form-data; boundary=x", "content-length": String(11 * 1024 * 1024) } });
     expect(await readSentMessage(request)).toMatchObject({ ok: false, status: 413 });
   });
+
+  it("тело без content-length читается не дальше предела: поток больше 10 МБ — 413, а не чтение до конца", async () => {
+    let pulled = 0;
+    const chunk = new Uint8Array(1024 * 1024);
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulled += 1;
+        if (pulled > 50) controller.close();
+        else controller.enqueue(chunk);
+      },
+    });
+    const request = new Request(URL_, { method: "POST", body, duplex: "half", headers: { "content-type": "multipart/form-data; boundary=x" } } as RequestInit);
+    expect(await readSentMessage(request)).toMatchObject({ ok: false, status: 413 });
+    expect(pulled).toBeLessThan(20);
+
+    const json = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.enqueue(chunk);
+      },
+    });
+    const jsonRequest = new Request(URL_, { method: "POST", body: json, duplex: "half" } as RequestInit);
+    expect(await readSentMessage(jsonRequest)).toMatchObject({ ok: false, status: 413 });
+  });
 });

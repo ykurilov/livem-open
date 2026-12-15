@@ -13,6 +13,12 @@ export interface TelegramNotifierConfig {
 
 const DEFAULT_TELEGRAM_API = "https://api.telegram.org";
 const REQUEST_TIMEOUT_MS = 15_000;
+/** Больше Telegram в одном сообщении не принимает: длинная тревога (с телом ответа провайдера) иначе не дошла бы совсем. */
+const TELEGRAM_TEXT_LIMIT = 4096;
+
+function fitToTelegram(text: string): string {
+  return text.length <= TELEGRAM_TEXT_LIMIT ? text : `${text.slice(0, TELEGRAM_TEXT_LIMIT - 1)}…`;
+}
 
 /** Отправляет тревоги в Telegram отдельным ботом (`ALERT_BOT_TOKEN`), не ботами лидмагнитов. */
 export function createTelegramNotifier(config: TelegramNotifierConfig): AlertNotifier {
@@ -29,7 +35,7 @@ export function createTelegramNotifier(config: TelegramNotifierConfig): AlertNot
             ...(config.proxyToken ? { "x-proxy-token": config.proxyToken } : {}),
             "content-type": "application/json",
           },
-          body: JSON.stringify({ chat_id: chatId, text }),
+          body: JSON.stringify({ chat_id: chatId, text: fitToTelegram(text) }),
           signal: AbortSignal.timeout(timeoutMs),
         });
       } catch (error) {

@@ -2,6 +2,7 @@ import { MockLanguageModelV4 } from "ai/test";
 import { describe, expect, it } from "vitest";
 import type { DirectModel } from "../platform/direct-model";
 import { cardFromCorrection, parseCardSuggestion } from "./from-correction";
+import { salesCardSchema } from "./sales-cards";
 import { settingsWithCards } from "./test-settings";
 
 function modelAnswering(text: string, prompts: unknown[] = []): DirectModel {
@@ -48,6 +49,12 @@ describe("заготовка из исправленного ответа", () =
   it("модель ответила не по форме — поля пустые, эксперт впишет сам", async () => {
     const card = await cardFromCorrection({ direct: modelAnswering("не знаю"), settings, correction });
     expect(card).toMatchObject({ title: "", when: "", text: correction.correctedText });
+  });
+
+  it("ответ эксперта длиннее заготовки — текст обрезан до предела, заготовку можно сохранить", async () => {
+    const card = await cardFromCorrection({ direct: modelAnswering('{"title":"Дорого","when":"Дорого"}'), settings, correction: { ...correction, correctedText: "слово ".repeat(500) } });
+    expect(salesCardSchema.safeParse({ id: "c1", ...card }).success).toBe(true);
+    expect(card.text.startsWith("слово слово")).toBe(true);
   });
 
   it("разбор ответа модели: JSON внутри текста, лишние пробелы, длина в пределах", () => {

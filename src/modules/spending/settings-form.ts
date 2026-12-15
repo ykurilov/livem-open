@@ -47,7 +47,7 @@ export function parseSpendingSettings(form: FormLike): ParsedSpendingSettings {
     return { ok: false, error: `Месячный бюджет — сумма в долларах ${USD_RANGE} или пусто, если бюджета нет` };
 
   const privacyPolicyUrl = textOf(form, "privacyPolicyUrl") || null;
-  if (privacyPolicyUrl && !/^https?:\/\/\S+$/.test(privacyPolicyUrl))
+  if (privacyPolicyUrl && !/^https:\/\/\S+$/.test(privacyPolicyUrl))
     return { ok: false, error: "Ссылка на политику — полный адрес, начиная с https://" };
 
   const alertChatId = textOf(form, "alertChatId") || null;

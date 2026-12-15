@@ -20,6 +20,7 @@ import { foreignWords } from "@ykurilov/agent-chat-reply-check";
 import { CABINET_OWNER_ID } from "../platform/cabinet-owner";
 import type { Database, DatabaseExecutor } from "../platform/db";
 import { AGENT_TIME_ZONE, PROVIDER_FALLBACK } from "../platform/models-catalog";
+import { decodePathSegment } from "../platform/path-segment";
 import { turnChatId } from "../platform/turn-request";
 import { isUuid } from "../platform/uuid";
 import { createTurnTails } from "../platform/turn-tails";
@@ -38,6 +39,15 @@ const isServicePath = (chatId: string, action: string | undefined) =>
 const TAIL_CLAIM_TTL_MS = 15 * 60_000;
 
 const notFound = () => Response.json({ error: { kind: "not_found" } }, { status: 404 });
+
+/** Части пути после базы; битый `%` в адресе — `null`: такого чата нет, а не ошибка сервера. */
+function decodedSegments(path: string): string[] | null {
+  try {
+    return path.split("/").filter(Boolean).map(decodeURIComponent);
+  } catch {
+    return null;
+  }
+}
 
 /** Сначала недавние: как список чатов SDK. */
 const byRecentUse = (a: Chat, b: Chat) =>
@@ -173,7 +183,9 @@ export function createConstructorEndpoint(options: ConstructorEndpointOptions): 
    * лидмагнита. Удалённый чат отвязывается от лидмагнита.
    */
   async function leadMagnetChats(request: Request, url: URL): Promise<Response> {
-    const [leadMagnetId = "", chatId, ...rest] = url.pathname.slice(CONSTRUCTOR_CHATS_PREFIX.length).split("/").map(decodeURIComponent);
+    const decoded = url.pathname.slice(CONSTRUCTOR_CHATS_PREFIX.length).split("/").map(decodePathSegment);
+    if (decoded.includes(null)) return notFound();
+    const [leadMagnetId = "", chatId, ...rest] = decoded as string[];
     if (!isUuid(leadMagnetId) || !(await getLeadMagnet(db, leadMagnetId))) return notFound();
 
     if (!chatId) {
@@ -287,8 +299,8 @@ export function createConstructorEndpoint(options: ConstructorEndpointOptions): 
       const url = new URL(request.url);
       if (url.pathname.startsWith(CONSTRUCTOR_CHATS_PREFIX)) return leadMagnetChats(request, url);
       // Общий список всех чатов кабинета и чат без лидмагнита не нужны никому
-      const segments = url.pathname.slice(CONSTRUCTOR_BASE_PATH.length).split("/").filter(Boolean).map(decodeURIComponent);
-      if (!url.pathname.startsWith(`${CONSTRUCTOR_BASE_PATH}/`) || segments.length === 0) return notFound();
+      const segments = decodedSegments(url.pathname.slice(CONSTRUCTOR_BASE_PATH.length));
+      if (!url.pathname.startsWith(`${CONSTRUCTOR_BASE_PATH}/`) || !segments || segments.length === 0) return notFound();
       return chatRoute(request, url, segments);
     },
 

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { BotCredentials, ChannelEvent, WebhookRequest } from "../channel";
 import { createTelegramAdapter, TELEGRAM_SECRET_HEADER } from "./adapter";
-import { FakeTelegramApi, fileInfo, getUpdatesConflict, telegramError, webhookInfo } from "./fake-telegram-api";
+import { brokenBody, FakeTelegramApi, fileInfo, getUpdatesConflict, telegramError, webhookFailing, webhookInfo } from "./fake-telegram-api";
 import * as updates from "./recorded-updates";
 
 const API_BASE = "https://tg-proxy.test/telegram";
@@ -141,6 +141,37 @@ describe("подключение бота", () => {
   it("checkConnection: токена в тексте сбоя нет", async () => {
     api.replyOnce("getMe", new Error(`connect ECONNREFUSED https://tg-proxy.test/telegram/bot${bot.token}/getMe`));
     expect(JSON.stringify(await adapter.checkConnection(bot))).not.toContain(bot.token);
+  });
+
+  describe("checkConnection: доходят ли до нас сообщения людей", () => {
+    const NOW = Date.UTC(2026, 9, 1, 12, 0, 0);
+    const seconds = (ms: number) => Math.floor(ms / 1000);
+    let watched: ReturnType<typeof createTelegramAdapter>;
+    beforeEach(() => {
+      watched = createTelegramAdapter({ apiBaseUrl: API_BASE, fetch: api.fetch, now: () => NOW });
+    });
+
+    it("свежая ошибка доставки и сообщения ждут — бот отвечает, но приём сломан", async () => {
+      api.replyOnce("getWebhookInfo", webhookFailing(OUR_WEBHOOK, seconds(NOW - 3 * 60_000), 4, "Connection timed out"));
+      const result = await watched.checkConnection(bot, OUR_WEBHOOK);
+      expect(result).toMatchObject({ ok: true });
+      expect(result.ok && result.incomingProblem).toContain("Connection timed out");
+    });
+
+    it("ошибка давняя — приём в порядке", async () => {
+      api.replyOnce("getWebhookInfo", webhookFailing(OUR_WEBHOOK, seconds(NOW - 3 * 60 * 60_000), 2));
+      expect(await watched.checkConnection(bot, OUR_WEBHOOK)).toEqual({ ok: true });
+    });
+
+    it("ошибка свежая, но ждущих сообщений нет — Telegram уже всё доставил", async () => {
+      api.replyOnce("getWebhookInfo", webhookFailing(OUR_WEBHOOK, seconds(NOW - 60_000), 0));
+      expect(await watched.checkConnection(bot, OUR_WEBHOOK)).toEqual({ ok: true });
+    });
+  });
+
+  it("checkConnection: ответ оборвался посреди тела — временный сбой", async () => {
+    api.replyOnce("getMe", brokenBody());
+    expect(await adapter.checkConnection(bot)).toMatchObject({ ok: false, kind: "temporary" });
   });
 
   it("checkConnection: зависший запрос (таймаут) — временный сбой, а не исключение", async () => {
@@ -415,6 +446,21 @@ describe("отправка", () => {
     api.replyOnce("sendMessage", { status: 502, body: "<html>Bad Gateway</html>" });
     expect(await adapter.send(bot, "5550001", { text: "x", idempotencyKey: "k1" })).toMatchObject({ reason: "temporary" });
     expect(await adapter.send(bot, "5550001", { text: "x", idempotencyKey: "k1" })).toMatchObject({ reason: "temporary" });
+  });
+
+  it("Telegram ответил 200, а тело ответа оборвалось — сообщение ушло, повторять нельзя (будет дубль)", async () => {
+    api.replyOnce("sendMessage", brokenBody(200));
+    expect(await adapter.send(bot, "5550001", { text: "x", idempotencyKey: "k1" })).toEqual({ ok: true, externalMessageId: "" });
+  });
+
+  it("Telegram ответил 200, но не JSON (кривой прокси) — как обрыв: сообщение, скорее всего, ушло, повторять нельзя", async () => {
+    api.replyOnce("sendMessage", { status: 200, body: "<html>proxy</html>" });
+    expect(await adapter.send(bot, "5550001", { text: "x", idempotencyKey: "k1" })).toEqual({ ok: true, externalMessageId: "" });
+  });
+
+  it("ответ с ошибкой, у которого оборвалось тело, — не «не ушло навсегда», а временный сбой", async () => {
+    api.replyOnce("sendMessage", brokenBody(400));
+    expect(await adapter.send(bot, "5550001", { text: "x", idempotencyKey: "k1" })).toMatchObject({ ok: false, reason: "temporary" });
   });
 
   it("сеть упала → temporary, токена в тексте ошибки нет", async () => {

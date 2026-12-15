@@ -1,0 +1,1 @@
+ALTER TABLE "app"."call_bookings" ADD COLUMN "event_claimed_at" timestamp with time zone;

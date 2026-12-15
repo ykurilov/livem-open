@@ -94,8 +94,12 @@ export function CorrectablePreviewChat({ onCorrectionsChanged, reloadKey, onFeed
   const [removeError, setRemoveError] = useState<string | null>(null);
   // Заготовка из исправленного ответа, открытая в окне
   const [cardDraft, setCardDraft] = useState<SalesCardInput | null>(null);
-  // Исправленные ответы, о которых метки уже спрошены: новая правка в ленте — повод перечитать метки и счёт
+  // Исправленные ответы, чьи метки уже прочитаны: новая правка в ленте — повод перечитать метки и счёт
   const known = useRef(new Set<string>());
+  // Правки, за метками которых запрос уже идёт: сбой — их спросят снова при следующей перемене ленты
+  const loading = useRef(new Set<string>());
+  // Номер последнего запроса меток: ответ запроса, который обогнал более новый, на экран не попадает
+  const lastLoad = useRef(0);
   // Что выбрано в «Что сделать с правкой» по id исправляемого ответа: сохранённая с «Сделать заготовку» правка сразу
   // открывает окно заготовки — по выбору на экране, а не по тому, успели ли прочитаться метки
   const shownIntents = useRef(new Map<string, CorrectionIntent>());
@@ -104,11 +108,12 @@ export function CorrectablePreviewChat({ onCorrectionsChanged, reloadKey, onFeed
   }, []);
 
   const loadEdited = useCallback(async (): Promise<EditedAnswer[]> => {
+    const load = ++lastLoad.current;
     const response = await fetch(correctionsUrl(api, chatId), { cache: "no-store" });
-    if (!response.ok) return [];
+    if (!response.ok) throw new Error(`Правки не прочитались: ${response.status}`);
     const body = (await response.json()) as { edited: EditedAnswer[] };
     for (const answer of body.edited) known.current.add(answer.messageId);
-    setEdited(body.edited);
+    if (load === lastLoad.current) setEdited(body.edited);
     return body.edited;
   }, [api, chatId]);
 
@@ -129,29 +134,44 @@ export function CorrectablePreviewChat({ onCorrectionsChanged, reloadKey, onFeed
   );
 
   useEffect(() => {
-    loadEdited().catch(() => {});
+    // Сбой начальной загрузки не оставляет ответы без меток: один повтор через несколько секунд
+    let cancelled = false;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    loadEdited().catch(() => {
+      if (!cancelled) retry = setTimeout(() => void loadEdited().catch(() => {}), 3000);
+    });
+    return () => {
+      cancelled = true;
+      clearTimeout(retry);
+    };
   }, [loadEdited]);
 
   const watchFeed = useCallback(
     (feed: FeedChange) => {
       onFeedChange?.(feed);
-      const fresh = feed.messages.filter((message) => message.metadata?.answerEdit && !known.current.has(message.id));
+      const fresh = feed.messages.filter(
+        (message) => message.metadata?.answerEdit && !known.current.has(message.id) && !loading.current.has(message.id),
+      );
       if (fresh.length === 0) return;
-      const forCard = new Set<string>();
-      for (const message of fresh) {
-        known.current.add(message.id);
-        const source = message.metadata?.answerEdit?.sourceMessageId;
-        if (!source || !shownIntents.current.has(source)) continue;
-        if (shownIntents.current.get(source) === "card") forCard.add(message.id);
-        shownIntents.current.delete(source);
-      }
+      for (const message of fresh) loading.current.add(message.id);
       // Правку записывает сервер, метки он же и сверяет с лентой: после ответа счёт уже верный
-      loadEdited().then((answers) => {
-        onCorrectionsChanged();
-        // «Сделать заготовку»: окно заготовки — сразу после сохранения правки
-        const saved = answers.find((answer) => forCard.has(answer.messageId));
-        if (saved) void openCardFromCorrection(saved.correctionId);
-      }, () => {});
+      loadEdited().then(
+        (answers) => {
+          for (const message of fresh) loading.current.delete(message.id);
+          onCorrectionsChanged();
+          // «Сделать заготовку»: окно заготовки — сразу после сохранения правки
+          for (const message of fresh) {
+            const source = message.metadata?.answerEdit?.sourceMessageId;
+            const saved = answers.find((answer) => answer.messageId === message.id);
+            if (!source || !saved || !shownIntents.current.has(source)) continue;
+            if (shownIntents.current.get(source) === "card") void openCardFromCorrection(saved.correctionId);
+            shownIntents.current.delete(source);
+          }
+        },
+        () => {
+          for (const message of fresh) loading.current.delete(message.id);
+        },
+      );
     },
     [loadEdited, onCorrectionsChanged, onFeedChange, openCardFromCorrection],
   );

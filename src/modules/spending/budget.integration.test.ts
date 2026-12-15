@@ -211,6 +211,33 @@ describe("аварийная остановка на 200%", () => {
     expect((await overview()).pausedPassages).toBe(0);
   });
 
+  it("разговор, продолжающийся после конца, останавливается так же, как идущий", async () => {
+    const lead = await kit.publish({ returnAfterProgram: "continue" });
+    await kit.send(person, `/start ${lead.code}`, { startCode: lead.code });
+    await kit.drain();
+    const [started] = await kit.passagesOf(person);
+    await database.pool.query("update app.passages set status = 'completed', ended_at = $2 where id = $1", [started!.id, kit.clock.now()]);
+    kit.clock.advance(60 * MINUTE);
+    await kit.spend("someone", 20);
+    await check();
+    const before = kit.textsTo(person).length;
+    const calls = kit.calls.length;
+
+    await say("Ещё вопрос после конца");
+    await kit.drain();
+    expect(kit.calls).toHaveLength(calls);
+    expect(kit.textsTo(person).slice(before)).toEqual([BUDGET_PAUSE_TEXT]);
+    const [paused] = await kit.passagesOf(person);
+    expect(paused).toMatchObject({ status: "completed", returnedAfterEndAt: expect.any(Date), budgetPausedAt: expect.any(Date) });
+    expect((await overview()).pausedPassages).toBe(1);
+
+    await updateSettings(database.db, { monthlyBudgetUsd: "50" });
+    await check();
+    await kit.drain();
+    expect(kit.calls.at(-1)!.lastUserText).toContain("Ещё вопрос после конца");
+    expect(kit.textsTo(person).slice(before)).toEqual([BUDGET_PAUSE_TEXT, DEFAULT_CONSULTANT_REPLY]);
+  });
+
   it("новая остановка — новый «отвечу чуть позже»", async () => {
     await startPassage();
     await kit.spend("someone", 20);

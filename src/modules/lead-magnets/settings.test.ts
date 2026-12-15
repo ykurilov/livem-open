@@ -92,6 +92,17 @@ describe("ссылки продуктов", () => {
     expect(() => validateLeadMagnetSettings({ ...base, productLinks })).toThrow(/school\.ru\/course.*одна страница/);
     expect(validateLeadMagnetSettings({ ...base, productLinks: [productLinks[0], { ...productLinks[1], url: "https://school.ru/course/pro" }] }).productLinks).toHaveLength(2);
   });
+
+  it("одна метка кампании у двух продуктов — понятная ошибка: оплату не к чему привязать", () => {
+    const base = newLeadMagnetSettings("Разбор");
+    const productLinks = [
+      { url: "https://school.ru/basic", title: "Курс", campaign: "spring" },
+      { url: "https://school.ru/pro", title: "Курс Про", campaign: "spring" },
+    ];
+    expect(() => validateLeadMagnetSettings({ ...base, productLinks })).toThrow(/«spring».*«Курс».*«Курс Про»/);
+    // Тот же продукт на двух страницах (лендинг и оплата) — одна метка, путаницы нет
+    expect(validateLeadMagnetSettings({ ...base, productLinks: [productLinks[0], { ...productLinks[0], url: "https://pay.school.ru/basic" }] }).productLinks).toHaveLength(2);
+  });
 });
 
 const FIELD_ID = "00000000-0000-4000-8000-0000000000f1";

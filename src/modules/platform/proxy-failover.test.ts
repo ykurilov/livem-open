@@ -158,6 +158,37 @@ describe("маршрут через прокси с запасным адрес�
     expect(proxy.currentBase()).toBe(PRIMARY);
   });
 
+  /** Заголовки со статусом 200 пришли, а тело оборвалось — как обрыв связи undici посреди ответа. */
+  const bodyBreaks = () =>
+    new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('{"ok":tr'));
+          controller.error(new TypeError("terminated", { cause: Object.assign(new Error("other side closed"), { code: "UND_ERR_SOCKET" }) }));
+        },
+      }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    );
+
+  it("у безопасного запроса оборвалось тело ответа основного — тот же запрос через запасной, ответ целиком", async () => {
+    const { route: proxy } = route();
+    const net = network({ [PRIMARY]: bodyBreaks, [FALLBACK]: ok });
+    const response = await proxy.fetchVia(net.fetch)(`${PRIMARY}/bot1:abc/getMe`, { method: "POST" });
+    expect(await response.json()).toEqual({ ok: true, result: true });
+    expect(net.calls).toEqual([`${PRIMARY}/bot1:abc/getMe`, `${FALLBACK}/bot1:abc/getMe`]);
+    expect(proxy.currentBase()).toBe(FALLBACK);
+  });
+
+  it("у отправки человеку тело не читается заранее и не повторяется: ответ наружу как есть", async () => {
+    const { route: proxy } = route();
+    const net = network({ [PRIMARY]: bodyBreaks, [FALLBACK]: ok });
+    const send = proxy.fetchVia(net.fetch, { isReplaySafe: (url) => !/\/send\w*$/.test(url) });
+    const response = await send(`${PRIMARY}/bot1:abc/sendMessage`, { method: "POST", body: "{}" });
+    expect(response.status).toBe(200);
+    await expect(response.text()).rejects.toThrow();
+    expect(net.calls).toEqual([`${PRIMARY}/bot1:abc/sendMessage`]);
+  });
+
   it("оба адреса не отвечают — ошибка наружу", async () => {
     const { route: proxy } = route();
     const net = network({ [PRIMARY]: () => networkError("ECONNREFUSED"), [FALLBACK]: () => networkError("ECONNREFUSED") });
@@ -409,6 +440,31 @@ describe("запасной через обычный прокси с логин�
     const { route: proxy } = route({ fallback: TELEGRAM, fallbackProxy: PROXY, proxyTransport: via.transport });
     const net = network({ [PRIMARY]: () => networkError("ECONNREFUSED") });
     expect((await proxy.fetchVia(net.fetch)(`${PRIMARY}/bot1:abc/getMe`, { method: "POST" })).status).toBe(401);
+  });
+
+  it("обычный прокси отказал в соединении (CONNECT не 200, сбой TLS прокси) — сообщение человеку уходит через основной", async () => {
+    for (const refusal of [
+      networkError("UND_ERR_ABORTED", "Proxy response (407) !== 200 when HTTP Tunneling"),
+      networkError("UND_ERR_PRX_TLS", "Secure Proxy Connection failed"),
+      networkError("UND_ERR_PRX_CONN", "Proxy connection failed"),
+      // Запасной через socks5:// отказал на уровне протокола: undici даёт коды UND_ERR_SOCKS5*
+      networkError("UND_ERR_SOCKS5_AUTH_FAILED", "Authentication failed"),
+      networkError("UND_ERR_SOCKS5_REPLY_5", "SOCKS5 connection failed: Connection refused"),
+      networkError("UND_ERR_SOCKS5", "SOCKS5 proxy error"),
+    ]) {
+      let primaryDown = true;
+      const via = proxyTransport(() => refusal);
+      const { route: proxy } = route({ fallback: TELEGRAM, fallbackProxy: PROXY, proxyTransport: via.transport });
+      const net = network({ [PRIMARY]: () => (primaryDown ? networkError("ECONNREFUSED") : ok()) });
+      const send = proxy.fetchVia(net.fetch, { isReplaySafe: (url) => !url.endsWith("/sendMessage") });
+      await expect(send(`${PRIMARY}/bot1:abc/getMe`, { method: "POST" })).rejects.toThrow();
+      // Основной ожил, пока не кончилось остывание: запасной первым, его отказ ведёт на основной
+      primaryDown = false;
+      const response = await send(`${PRIMARY}/bot1:abc/sendMessage`, { method: "POST", body: "{}" });
+      expect(response.status).toBe(200);
+      expect(net.calls.at(-1)).toBe(`${PRIMARY}/bot1:abc/sendMessage`);
+      expect(via.sent.at(-1)!.url).toBe(`${TELEGRAM}/bot1:abc/sendMessage`);
+    }
   });
 
   it("ошибка прокси не выдаёт логин и пароль", async () => {

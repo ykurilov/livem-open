@@ -287,6 +287,23 @@ describe("«Агент продолжит разговор»: программа
   });
 });
 
+describe("«Агент продолжит разговор» у двух лидмагнитов", () => {
+  it("вернулся по ссылке в ранний разговор — следующее сообщение без кода идёт туда же, а не в поздний", async () => {
+    const first = await finishAgreed();
+    kit.clock.advance(DAY);
+    const second = await finishAgreed();
+    const [, later] = await kit.passagesOf(person);
+    expect(later!.leadMagnetId).toBe(second.lead.leadMagnetId);
+    kit.clock.advance(DAY);
+
+    await start(first.lead.code);
+    expect(await lastInbound()).toMatchObject({ route: "passage", passageId: first.ended.id });
+    await say("И ещё вопрос по первой теме");
+
+    expect(await lastInbound()).toMatchObject({ route: "passage", passageId: first.ended.id });
+  });
+});
+
 describe("передача вопроса эксперту после конца", () => {
   const HANDOVER = "Хочет обсудить с экспертом групповую программу для своей команды";
 
@@ -333,6 +350,48 @@ describe("передача вопроса эксперту после конца
     expect((await lastInbound())!.route).toBe("passage");
   });
 
+  it("эксперт ответил на переданный вопрос — следующее сообщение человека снова агенту (аудит 20, P)", async () => {
+    await connectExpert();
+    kit.reply = handingOver;
+    const { ended } = await finishAgreed();
+    kit.clock.advance(5 * DAY);
+    await say("Да, свяжите с экспертом, пожалуйста");
+    kit.clock.advance(60_000);
+    await database.db.insert(outboundMessages).values({
+      botId: kit.bot.id,
+      personId: ended.personId,
+      kind: "manual_reply",
+      text: "Здравствуйте! Давайте обсудим программу",
+      status: "sent",
+      sentAt: kit.clock.now(),
+      idempotencyKey: `manual-${randomUUID()}`,
+    });
+    kit.clock.advance(60_000);
+    const calls = kit.consultantCalls().length;
+
+    await say("Спасибо! А ещё вопрос по теме");
+
+    expect((await lastInbound())!.route).toBe("passage");
+    expect(kit.consultantCalls().length).toBeGreaterThan(calls);
+  });
+
+  it("новая просьба с той же выжимкой — новое уведомление эксперту", async () => {
+    await connectExpert();
+    kit.reply = handingOver;
+    await finishAgreed();
+    kit.clock.advance(5 * DAY);
+    await say("Да, свяжите с экспертом, пожалуйста");
+    const noticesBefore = kit.textsTo(EXPERT).length;
+
+    kit.clock.advance(DAY);
+    await say("Эксперт не ответил, свяжите с экспертом ещё раз");
+
+    // Подключения эксперта из прошлых тестов тоже получают уведомление: считаем только, что новое пришло
+    const fresh = kit.textsTo(EXPERT).slice(noticesBefore);
+    expect(fresh.length).toBeGreaterThan(0);
+    for (const notice of fresh) expect(notice).toContain(HANDOVER);
+  });
+
   it("до конца разговора инструмент отказывает: ни пометки, ни уведомления", async () => {
     await connectExpert();
     kit.reply = handingOver;
@@ -359,5 +418,27 @@ describe("передача вопроса эксперту после конца
     await start(lead.code);
     await say("Привет");
     expect(kit.consultantCalls().at(-1)!.toolNames).not.toContain("hand_to_expert");
+  });
+});
+
+describe("находки аудита 19: человек дописал во время завершающего хода", () => {
+  it("прощание всё равно уходит: ход, который сам завершил разговор, — не «после конца»", async () => {
+    const lead = await kit.publish(continueSettings());
+    await start(lead.code);
+    await say("Рассказываю про свою задачу");
+    // Пока ход с finish_dialog шёл к ответу, человек дописал: разговор уже «закончен», и сообщение отметило возврат
+    const trigger = `returned_${randomUUID().slice(0, 8)}`;
+    await database.pool.query(`create function app.${trigger}() returns trigger language plpgsql as $$
+      begin if old.status = 'active' and new.status = 'completed' then new.returned_after_end_at := now(); end if; return new; end $$`);
+    await database.pool.query(`create trigger ${trigger} before update on app.passages for each row execute function app.${trigger}()`);
+    try {
+      await say("Я готов");
+    } finally {
+      await database.pool.query(`drop trigger ${trigger} on app.passages; drop function app.${trigger}()`);
+    }
+
+    const [ended] = await kit.passagesOf(person);
+    expect(ended!.returnedAfterEndAt).not.toBeNull();
+    expect(kit.textsTo(person).at(-1)).toContain(FAREWELL);
   });
 });

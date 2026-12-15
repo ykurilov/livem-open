@@ -47,9 +47,12 @@ const UNREADABLE_PDF = "Этот PDF не получилось прочитат�
 async function pdfText(bytes: Uint8Array, maxPages: number, timeoutMs: number): Promise<string> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let timedOut = false;
+  let opened: { loadingTask: { destroy(): Promise<void> } } | undefined;
   const deadline = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
       timedOut = true;
+      // Разбор страниц сам не прерывается: срок вышел — документ закрываем, чтобы он не читался дальше впустую
+      opened?.loadingTask.destroy().catch(() => undefined);
       reject(new InvalidKnowledgeError("Этот PDF читается слишком долго — разделите его на несколько или пришлите текстом .txt"));
     }, timeoutMs);
   });
@@ -57,6 +60,7 @@ async function pdfText(bytes: Uint8Array, maxPages: number, timeoutMs: number): 
     const { extractText, getDocumentProxy } = await import("unpdf");
     // Копия: разбор забирает себе буфер, а байты файла ещё нужны для размера
     const pdf = await getDocumentProxy(bytes.slice());
+    opened = pdf;
     try {
       if (pdf.numPages > maxPages) throw new InvalidKnowledgeError(`В PDF ${pdf.numPages} стр., а прочитать можно до ${maxPages} — разделите его на несколько`);
       // Срок вышел, пока документ открывался: страницы уже не разбираем

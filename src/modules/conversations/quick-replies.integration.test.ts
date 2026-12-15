@@ -59,6 +59,22 @@ describe("готовые ответы консультанта в мессенд
     expect(answer).toMatchObject({ text: QUESTION, quickReplies: ["Созвониться", "Переписываться"] });
   });
 
+  it("повтор последнего сообщения по /start посреди разговора — с теми же готовыми ответами", async () => {
+    askingWithButtons();
+    const lead = await kit.publish({});
+    await kit.send(person, `/start ${lead.code}`, { startCode: lead.code });
+    await kit.drain();
+    await kit.send(person, "Привет");
+    await kit.drain();
+    const calls = kit.calls.length;
+
+    await kit.send(person, `/start ${lead.code}`, { startCode: lead.code });
+    await kit.drain();
+
+    expect(kit.calls).toHaveLength(calls);
+    expect(kit.channel.messagesTo(person).at(-1)!.message).toMatchObject({ text: QUESTION, quickReplies: ["Созвониться", "Переписываться"] });
+  });
+
   it("ответ с кнопками закрыт: человек получает сам вопрос, дописка после кнопок не уходит", async () => {
     const results: unknown[] = [];
     kit.reply = (call) => {

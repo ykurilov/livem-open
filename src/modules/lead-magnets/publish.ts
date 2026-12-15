@@ -179,6 +179,7 @@ export async function unpublishLeadMagnet(db: DatabaseExecutor, leadMagnetId: st
   });
 }
 
+const FIRST_MESSAGE_EMPTY = "Заполните первое сообщение лидмагнита в настройках: без него лидмагнит не опубликовать";
 const DRAFT_CHANGED = "Черновик изменился, пока была открыта эта страница: обновите её и проверьте, что публикуете";
 
 /**
@@ -198,6 +199,8 @@ export async function publishWithBots(
     const lead = await lockLeadMagnet(tx, leadMagnetId);
     if (options.expectedDraftVersionId !== undefined && lead.draftVersionId !== options.expectedDraftVersionId)
       throw new PublishError(DRAFT_CHANGED);
+    // Без первого сообщения бот в мессенджере при переходе по ссылке молчит: настройки обещают, что такой лидмагнит не опубликовать
+    if (!lead.draft.firstMessage.trim()) throw new PublishError(FIRST_MESSAGE_EMPTY);
     const hadBots = (await liveAttachedBotCount(tx, leadMagnetId)) > 0;
     for (const [channel, botId] of Object.entries(choices) as Array<[ChannelKind, string | null | undefined]>) {
       if (botId === undefined) continue;

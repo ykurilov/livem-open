@@ -7,6 +7,7 @@ import { keepingFormOnSendFailure } from "@/ui/form-upload";
 import { IconButton } from "@/ui/icon-button";
 import { Alert, Button, Field, Input } from "@/ui/primitives";
 import { Select, type SelectOption } from "@/ui/select";
+import { useEditsSinceSend } from "@/ui/edits-since-send";
 import { submitKeepingFields } from "@/ui/submit-keeping-fields";
 import { useHydrated } from "@/ui/use-hydrated";
 import { deleteCallWindowAction, saveCallCalendarAction, saveCallWindowAction, type CalendarActionState } from "./actions";
@@ -35,19 +36,19 @@ function OutsideConfirm({ state, pending, confirmLabel }: { state: CalendarActio
 export function CalendarSettingsForm({ timeZone, callMinutes, timeZones }: { timeZone: string; callMinutes: number; timeZones: SelectOption[] }) {
   const [state, formAction, pending] = useActionState<CalendarActionState, FormData>(keepingFormOnSendFailure(saveCallCalendarAction), {});
   const [zone, setZone] = useState(timeZone);
-  const [edited, setEdited] = useState<CalendarActionState | null>(null);
+  const { editedSinceSend, markEdited, submit } = useEditsSinceSend(state);
   return (
-    <form onSubmit={submitKeepingFields(formAction)} onChange={() => setEdited(state)} className="flex max-w-xl flex-col gap-[var(--yk-space-4)]">
+    <form onSubmit={submit(formAction)} onChange={markEdited} className="flex max-w-xl flex-col gap-[var(--yk-space-4)]">
       <Field label="Часовой пояс" hint="По нему вы задаёте окна, а консультант называет время людям.">
-        <Select aria-label="Часовой пояс" options={timeZones} value={zone} onValueChange={(value) => { setZone(value); setEdited(state); }} />
+        <Select aria-label="Часовой пояс" options={timeZones} value={zone} onValueChange={(value) => { setZone(value); markEdited(); }} />
       </Field>
       <input type="hidden" name="timeZone" value={zone} />
       <Field label="Длительность созвона, минут" hint="Окно режется на созвоны такой длины, встык.">
         <Input name="callMinutes" type="number" inputMode="numeric" min={10} max={240} step={5} defaultValue={callMinutes} />
       </Field>
       {state.error ? <Alert variant="danger" title="Не сохранено">{state.error}</Alert> : null}
-      {state !== edited ? <OutsideConfirm state={state} pending={pending} confirmLabel="Всё равно сохранить" /> : null}
-      {state.saved && state !== edited ? <Alert variant="success" title="Сохранено" /> : null}
+      {!editedSinceSend ? <OutsideConfirm state={state} pending={pending} confirmLabel="Всё равно сохранить" /> : null}
+      {state.saved && !editedSinceSend ? <Alert variant="success" title="Сохранено" /> : null}
       <div>
         <Button type="submit" loading={pending}>
           Сохранить
@@ -67,11 +68,14 @@ export interface WindowFormValues {
 
 function WindowForm({ window, defaultDate, onDone }: { window?: WindowFormValues; defaultDate: string; onDone(): void }) {
   const [state, formAction, pending] = useActionState<CalendarActionState, FormData>(keepingFormOnSendFailure(saveCallWindowAction.bind(null, window?.id ?? null)), {});
+  // Окно поправили после предупреждения — прежнее «Всё равно сохранить» про другие записи: проверка заново
+  const { editedSinceSend, markEdited, submit } = useEditsSinceSend(state);
+  // Окно правили, пока шло сохранение: закрытие потеряло бы новые значения молча
   useEffect(() => {
-    if (state.saved) onDone();
-  }, [state, onDone]);
+    if (state.saved && !editedSinceSend) onDone();
+  }, [state, editedSinceSend, onDone]);
   return (
-    <form onSubmit={submitKeepingFields(formAction)} className="flex flex-col gap-[var(--yk-space-4)]">
+    <form onSubmit={submit(formAction)} onChange={markEdited} className="flex flex-col gap-[var(--yk-space-4)]">
       <Field label="День" hint={window?.weekly ? "Повторяющееся окно: с этого дня и каждую неделю дальше." : undefined}>
         <Input name="date" type="date" defaultValue={window?.date ?? defaultDate} required />
       </Field>
@@ -87,7 +91,7 @@ function WindowForm({ window, defaultDate, onDone }: { window?: WindowFormValues
         Повторять каждую неделю
       </Checkbox>
       {state.error ? <Alert variant="danger" title="Окно не сохранено">{state.error}</Alert> : null}
-      <OutsideConfirm state={state} pending={pending} confirmLabel="Всё равно сохранить" />
+      {!editedSinceSend ? <OutsideConfirm state={state} pending={pending} confirmLabel="Всё равно сохранить" /> : null}
       <div className="app-dialog-actions">
         <Button type="button" variant="secondary" onClick={onDone}>
           Отмена

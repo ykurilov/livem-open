@@ -221,6 +221,13 @@ describe("«Поправить» в «Проверке»: хук правки", 
     await (await send(chatId, "Привет")).text();
     const answer = await lastAnswer(chatId);
     await saveDraft(lead.id, { ...lead.draft, instruction: "Ты консультант превью, версия 2." });
+    // Время ответа ставят часы приложения, время версий — часы базы; они расходятся на десятки миллисекунд, а прогон
+    // быстрее. Разводим версии по обе стороны от ответа, как бывает у эксперта: правка черновика — после ответа
+    const nextVersionId = (await getLeadMagnet(database.db, lead.id))!.draftVersionId;
+    await database.pool.query(
+      "update app.lead_magnet_versions set created_at = case when id = $2 then $3::timestamptz + interval '1 minute' else created_at - interval '1 hour' end where lead_magnet_id = $1",
+      [lead.id, nextVersionId, new Date(answer.createdAt)],
+    );
 
     await editAnswer(chatId, answer.id, "Привет! О чём курс?");
 

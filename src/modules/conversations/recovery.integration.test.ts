@@ -6,12 +6,14 @@ import { createTestDatabase, type TestDatabase } from "../../../tests/integratio
 import {
   BASE_SETTINGS,
   DEFAULT_CONSULTANT_REPLY,
+  KIT_CIPHER,
   createLiveDialogKit,
   outboundOf,
   type LiveDialogKit,
   providerOutage,
 } from "../../../tests/integration/live-dialog-kit";
-import { outboundMessages } from "../channels/schema";
+import { bots, outboundMessages } from "../channels/schema";
+import { people } from "../people/schema";
 import type { ScriptedCall, ScriptedReply } from "../platform/scripted-model";
 import { getLeadMagnet, saveDraft } from "../lead-magnets";
 import { publishLeadMagnet } from "../lead-magnets/publish";
@@ -146,6 +148,39 @@ describe("подмётчик", () => {
     ]);
     await kit.runDue();
     expect(kit.textsTo(person).at(-1)).toBe("Застрявшее сообщение");
+  });
+});
+
+describe("подмётчик: разговор, продолжающийся после конца", () => {
+  it.each(["term_ended", "completed"] as const)("потерянный ход вернувшегося (%s, конец давно, ход не начат) встаёт в очередь и получает ответ", async (status) => {
+    const passage = await startPassage({ returnAfterProgram: "continue" });
+    const now = kit.clock.now().getTime();
+    await database.db
+      .update(passages)
+      .set({ status, endedAt: new Date(now - 3 * 24 * 60 * MINUTE), returnedAfterEndAt: new Date(now - 2 * MINUTE) })
+      .where(eq(passages.id, passage.id));
+    // Сообщение разобрано в разговор, а задача хода пропала: ход не начат
+    await database.db.insert(inboundMessages).values({
+      botId: kit.bot.id,
+      kind: "message",
+      dedupeKey: `lost-${person}`,
+      externalUserId: person,
+      text: "Вопрос после конца",
+      receivedAt: new Date(now - 2 * MINUTE),
+      processedAt: new Date(now - 2 * MINUTE),
+      route: "passage",
+      passageId: passage.id,
+    });
+    const before = kit.textsTo(person).length;
+
+    kit.clock.advance(UNANSWERED_AFTER_MS + MINUTE);
+    await kit.dialog.sweepStuck();
+    const own = kit.queue.pending.filter((job) => job.name !== "inbound-turn" || (job.payload as { passageId: string }).passageId === passage.id);
+    kit.queue.pending.splice(0, kit.queue.pending.length, ...own);
+    expect(own.filter((job) => job.name === "inbound-turn")).toHaveLength(1);
+    await kit.drain();
+    expect(kit.textsTo(person).slice(before)).toEqual([DEFAULT_CONSULTANT_REPLY]);
+    expect((await passageRow(passage.id)).status).toBe(status);
   });
 });
 
@@ -390,3 +425,63 @@ function abortOf(signal: AbortSignal | undefined): Promise<void> {
   if (!signal) throw new Error("Запрос к модели без сигнала отмены");
   return new Promise((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
 }
+
+describe("находки аудита 20", () => {
+  it("разговор закрылся, а задача хода пропала: сообщение человека попадает во «Входящие» (S)", async () => {
+    const passage = await startPassage();
+    const now = kit.clock.now().getTime();
+    await database.db.update(passages).set({ status: "not_completed", endedAt: new Date(now - 2 * MINUTE) }).where(eq(passages.id, passage.id));
+    // Сообщение разобрано в разговор, ход не начат, а разговор закрылся раньше, чем подмётчик поднял ход
+    const [lost] = await database.db
+      .insert(inboundMessages)
+      .values({
+        botId: kit.bot.id,
+        kind: "message",
+        dedupeKey: `closed-${person}`,
+        externalUserId: person,
+        text: "Вы тут?",
+        receivedAt: new Date(now - 3 * MINUTE),
+        processedAt: new Date(now - 3 * MINUTE),
+        route: "passage",
+        passageId: passage.id,
+      })
+      .returning();
+
+    kit.clock.advance(UNANSWERED_AFTER_MS + MINUTE);
+    await kit.dialog.sweepStuck();
+    const own = kit.queue.pending.filter((job) => job.name !== "inbound-turn" || (job.payload as { passageId: string }).passageId === passage.id);
+    kit.queue.pending.splice(0, kit.queue.pending.length, ...own);
+    await kit.drain();
+    const [row] = await database.db.select().from(inboundMessages).where(eq(inboundMessages.id, lost!.id));
+    expect(row!.route).toBe("inbox");
+  });
+
+  it("прохождение перешло к другой записи человека посреди хода — ответ уходит этой записи через её бот (O)", async () => {
+    const passage = await startPassage();
+    const [messengerBot] = await database.db
+      .insert(bots)
+      .values({
+        channel: "telegram",
+        title: "Бот мессенджера",
+        externalId: `ext-${randomUUID()}`,
+        username: "merged_bot",
+        tokenEncrypted: KIT_CIPHER.encrypt("merged-token"),
+        webhookSecret: `secret-${randomUUID()}`,
+      })
+      .returning();
+    const [merged] = await database.db
+      .insert(people)
+      .values({ channel: "telegram", botId: messengerBot!.id, externalUserId: `merged-${randomUUID().slice(0, 8)}`, displayName: "Склеенная запись" })
+      .returning();
+    // Склейка карточек случается, пока модель пишет ответ
+    kit.reply = () => ({
+      text: "Ответ после склейки",
+      until: database.db.update(passages).set({ personId: merged!.id }).where(eq(passages.id, passage.id)).then(() => undefined),
+    });
+
+    await kit.send(person, "Я дизайнер");
+    await kit.drain();
+    const [answer] = await database.db.select().from(outboundMessages).where(eq(outboundMessages.text, "Ответ после склейки"));
+    expect(answer).toMatchObject({ personId: merged!.id, botId: messengerBot!.id });
+  });
+});

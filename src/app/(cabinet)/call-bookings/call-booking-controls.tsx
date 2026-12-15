@@ -3,9 +3,11 @@
 import { Checkbox, Dialog } from "@ykurilov/ds-react";
 import { useRouter } from "next/navigation";
 import { useActionState, useEffect, useState } from "react";
+import { submitKeepingFields } from "@/ui/submit-keeping-fields";
 import { ACTION_SEND_FAILED, keepingFormOnSendFailure } from "@/ui/form-upload";
 import { Alert, Badge, Button, Field, Textarea } from "@/ui/primitives";
 import { useHydrated } from "@/ui/use-hydrated";
+import { noticeConnectLink } from "./notice-connect-link";
 import { cancelCallBookingAction, disconnectCallNoticeAction, startCallNoticeConnectAction, type CallBookingActionState } from "./actions";
 
 /** Пока эксперт подключает бота, страница перечитывается: после «Старта» блок сам покажет «Подключён». */
@@ -31,7 +33,7 @@ export function CancelCallButton({ bookingId, label, defaultMessage }: { booking
       <Dialog open={open} onClose={() => setOpen(false)} title="Отменить запись?">
         <p>{label}</p>
         <p className="app-muted mt-2">Время снова станет свободным.</p>
-        <form action={cancel} className="mt-[var(--yk-space-4)] flex flex-col gap-[var(--yk-space-4)]">
+        <form onSubmit={submitKeepingFields(cancel)} className="mt-[var(--yk-space-4)] flex flex-col gap-[var(--yk-space-4)]">
           <Checkbox name="tellPerson" checked={tellPerson} onChange={(event) => setTellPerson(event.target.checked)}>
             Сообщить человеку
           </Checkbox>
@@ -59,6 +61,8 @@ export interface NoticeBotView {
   botId: string;
   name: string;
   state: "connected" | "waiting" | "off";
+  connectedAt: string | null;
+  awaitingStart: boolean;
   failure: string | null;
 }
 
@@ -71,7 +75,9 @@ function NoticeBotRow({ bot }: { bot: NoticeBotView }) {
     keepingFormOnSendFailure(disconnectCallNoticeAction.bind(null, bot.botId), ACTION_SEND_FAILED),
     {},
   );
-  const link = bot.state === "connected" ? null : connectState.link;
+  // Подключённый бот подключают заново: ссылка нужна, пока по ней не нажали «Старт» (сменится время подключения)
+  const [connectedBefore, setConnectedBefore] = useState<string | null>(null);
+  const link = noticeConnectLink(bot, connectedBefore, connectState.link);
   return (
     <li className="flex flex-col gap-2 border-b border-[var(--yk-border)] pb-[var(--yk-space-3)] last:border-b-0" data-testid={`notice-bot-${bot.botId}`}>
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -80,7 +86,7 @@ function NoticeBotRow({ bot }: { bot: NoticeBotView }) {
           {bot.state === "connected" ? <Badge variant="success">Подключён</Badge> : bot.state === "waiting" ? <Badge variant="warm">Ждёт «Старта»</Badge> : null}
         </span>
         <span className="flex gap-2">
-          <form action={connect}>
+          <form action={connect} onSubmit={() => setConnectedBefore(bot.connectedAt)}>
             <Button type="submit" variant={bot.state === "connected" ? "secondary" : "primary"} size="sm" loading={connecting}>
               {bot.state === "connected" ? "Подключить заново" : "Подключить"}
             </Button>
@@ -111,7 +117,7 @@ function NoticeBotRow({ bot }: { bot: NoticeBotView }) {
 
 export function NoticeBots({ bots }: { bots: NoticeBotView[] }) {
   const router = useRouter();
-  const waiting = bots.some((bot) => bot.state === "waiting");
+  const waiting = bots.some((bot) => bot.awaitingStart);
   useEffect(() => {
     if (!waiting) return;
     const timer = setInterval(() => {

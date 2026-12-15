@@ -6,10 +6,11 @@ import type { JobEnqueuer } from "../platform/queue";
 import { people } from "../people/schema";
 import { callCancelMessageKey, cancelBookingByExpert, listCallBookings } from "./bookings";
 import { listCallWindows, readCallCalendar } from "./calendar";
+import { dropCallBookingEffect } from "./effects";
 import { callCancelledByExpertText, queueCallNotices } from "./notices";
 import type { CallBookingRow } from "./schema";
 import { slotLabel } from "./slots";
-import { callWeek, weekStartOf, type CallWeek } from "./week";
+import { callWeek, isCalendarDate, weekStartOf, type CallWeek } from "./week";
 import { localDate } from "../program/calendar";
 
 /** Запись, которая окажется вне окон после правки календаря: эксперт видит её до согласия. */
@@ -30,7 +31,7 @@ export async function describeOutsideBookings(db: DatabaseExecutor, rows: readon
 /** Вкладка «Календарь»: неделя `week` (любой её день) или текущая по часам эксперта. */
 export async function readCallCalendarWeek(db: DatabaseExecutor, input: { now: Date; week?: string }): Promise<CallWeek & { timeZone: string; callMinutes: number }> {
   const calendar = await readCallCalendar(db);
-  const weekStart = weekStartOf(input.week && /^\d{4}-\d{2}-\d{2}$/.test(input.week) ? input.week : localDate(input.now, calendar.timeZone));
+  const weekStart = weekStartOf(input.week && isCalendarDate(input.week) ? input.week : localDate(input.now, calendar.timeZone));
   const [windows, bookings] = await Promise.all([listCallWindows(db), listCallBookings(db, { now: input.now, pastDays: 400 })]);
   return { ...calendar, ...callWeek({ weekStart, timeZone: calendar.timeZone, now: input.now, windows, bookings }) };
 }
@@ -47,8 +48,8 @@ const logLater = (what: string) => (error: unknown) => console.error(`${what}:`,
 
 /**
  * Эксперт отменяет запись в «Записях»: статус, сообщение человеку туда, где он разговаривает, и уведомление в бот эксперта.
- * Сообщение — репликой эксперта (как ответ из «Входящих», но без паузы консультанта): консультант увидит его в следующем
- * ходе и может записать заново. Отмена и сообщение пишутся вместе; задачи не встали — их доведут подмётчики. Уже не действует — `false`.
+ * Сообщение — репликой эксперта (`call_cancel`, не ответ из «Входящих»: разговор остаётся за консультантом): консультант
+ * увидит его в следующем ходе и может записать заново. Отмена и сообщение пишутся вместе; задачи не встали — их доведут подмётчики. Уже не действует — `false`.
  */
 export async function cancelCallByExpert(deps: { db: Database; queue: JobEnqueuer; clock: Clock }, bookingId: string, message: CancelMessage): Promise<boolean> {
   const cancelled = await deps.db.transaction(async (tx) => {
@@ -60,7 +61,7 @@ export async function cancelCallByExpert(deps: { db: Database; queue: JobEnqueue
     const recorded = await recordOutbound(tx, deps.clock, {
       botId: person.botId,
       personId: person.id,
-      kind: "manual_reply",
+      kind: "call_cancel",
       text,
       ...(message.staffName?.trim() && { staffName: message.staffName.trim() }),
       idempotencyKey: callCancelMessageKey(booking.id),
@@ -71,6 +72,9 @@ export async function cancelCallByExpert(deps: { db: Database; queue: JobEnqueue
   const { booking, messageId } = cancelled;
   // Отмена уже в базе: сбой очереди не делает её неудачной
   if (messageId) await scheduleOutboundSend(deps.queue, messageId).catch(logLater(`Отмена созвона ${booking.id}: сообщение человеку не поставлено`));
-  await queueCallNotices(deps, { kind: "cancelled", booking }).catch(logLater(`Отмена созвона ${booking.id}: уведомление не поставлено`));
+  // Уведомление встало — снимаем отметку; не встало — его доведёт подмётчик последствий записи
+  await queueCallNotices(deps, { kind: "cancelled", booking })
+    .then(() => dropCallBookingEffect(deps.db, booking.id, "notices"))
+    .catch(logLater(`Отмена созвона ${booking.id}: уведомление не поставлено`));
   return true;
 }

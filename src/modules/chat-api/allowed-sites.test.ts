@@ -21,9 +21,9 @@ describe("список разрешённых сайтов", () => {
   });
 
   it("не домен и слишком широкая маска — в непринятых, как их написали", () => {
-    expect(parseSiteList("не домен\n*\n*.ru\nexa_mple..ru\n*.example.ru")).toEqual({
-      sites: ["*.example.ru"],
-      invalid: ["не домен", "*", "*.ru", "exa_mple..ru"],
+    expect(parseSiteList("не домен\n*\n*.ru\nexa_mple..ru\n*.example.ru\n*.co.uk\n*.msk.ru\n*.github.io\n*.shop.co.uk")).toEqual({
+      sites: ["*.example.ru", "*.shop.co.uk"],
+      invalid: ["не домен", "*", "*.ru", "exa_mple..ru", "*.co.uk", "*.msk.ru", "*.github.io"],
     });
   });
 });

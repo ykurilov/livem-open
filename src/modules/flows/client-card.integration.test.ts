@@ -5,7 +5,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createTestDatabase, type TestDatabase } from "../../../tests/integration/db-helper";
 import { bots } from "../channels/schema";
 import { previewConversations } from "../consultant/schema";
-import { createLeadMagnet, setPreviewChat } from "../lead-magnets";
+import { passages } from "../conversations/schema";
+import { createLeadMagnet, getLeadMagnet, setPreviewChat } from "../lead-magnets";
 import { createField, deleteField, type FieldDefinition } from "../people";
 import { people } from "../people/schema";
 import { CABINET_OWNER_ID, previewOwnerId } from "../platform/cabinet-owner";
@@ -175,6 +176,50 @@ describe("дата обновления поля карточки", () => {
     await card.forget(previewOwnerId(chatId), "all");
     const [cleared] = await database.db.select().from(previewConversations).where(eq(previewConversations.chatId, chatId));
     expect(cleared!.fieldUpdatedAt).toEqual({});
+  });
+});
+
+describe("чат склеенной записи: владелец чата — прежний id удалённого человека", () => {
+  async function mergedChatOwner() {
+    const person = await newPerson();
+    const lead = await createLeadMagnet(database.db, { name: `Склейка ${randomUUID().slice(0, 4)}` });
+    const ownerId = randomUUID();
+    await database.db.insert(passages).values({
+      personId: person.id,
+      leadMagnetId: lead.id,
+      snapshotId: (await getLeadMagnet(database.db, lead.id))!.draftVersionId,
+      chatId: randomUUID(),
+      chatOwnerId: ownerId,
+    });
+    return { person, ownerId };
+  }
+
+  it("карточка, факты и пояс читаются и пишутся в карточку человека, в которого склеили запись", async () => {
+    const { person, ownerId } = await mergedChatOwner();
+    const card = leadMagnetClientCard(database.db);
+    await write(person.id, blogs.id, true);
+    await write(ownerId, city.id, "Казань");
+    await card.facts!.add({ ownerId, fact: { id: "f-1", text: "Любит йогу" }, chatId: "chat-merged", flowId: "lm-1", at: new Date("2026-10-14T10:00:00Z") });
+    await leadMagnetPeople(database.db).writeTimeZone(ownerId, "Europe/Samara");
+
+    const row = await personRow(person.id);
+    expect(row.fieldValues).toEqual({ [city.id]: "Казань", [blogs.id]: true });
+    expect(row.facts.map((fact) => fact.text)).toEqual(["Любит йогу"]);
+    expect(row.timeZone).toBe("Europe/Samara");
+    expect((await card.read(ownerId)).map(({ fieldId, value }) => ({ fieldId, value }))).toEqual(
+      expect.arrayContaining([
+        { fieldId: city.id, value: "Казань" },
+        { fieldId: blogs.id, value: true },
+      ]),
+    );
+    expect((await card.facts!.read(ownerId)).map((fact) => fact.text)).toEqual(["Любит йогу"]);
+    expect(await leadMagnetPeople(database.db).readTimeZone(ownerId)).toBe("Europe/Samara");
+
+    await card.forget(ownerId, city.id);
+    await card.facts!.forget(ownerId, "all");
+    const cleared = await personRow(person.id);
+    expect(cleared.fieldValues).toEqual({ [blogs.id]: true });
+    expect(cleared.facts).toEqual([]);
   });
 });
 

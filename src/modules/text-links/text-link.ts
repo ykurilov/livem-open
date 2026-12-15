@@ -69,7 +69,9 @@ export type TextLink = z.infer<typeof textLinkSchema>;
  * обратно (eval 21.10), и ссылка перестаёт совпадать с собранной.
  */
 function linkSafeText(text: string): string {
+  // Непарный суррогат (обрезанный эмодзи) ломает encodeURIComponent — заменяем на «�»
   return text
+    .replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, "\uFFFD")
     .replace(/[()*]/g, "")
     .replace(/'/g, "’")
     .replace(/[ \t]{2,}/g, " ")

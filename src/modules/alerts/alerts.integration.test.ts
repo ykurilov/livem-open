@@ -63,6 +63,23 @@ describe("тревоги", () => {
     expect(sent.map((message) => message.text)).toEqual(["октябрь", "ноябрь"]);
   });
 
+  it("процесс упал между записью тревоги и отправкой: через несколько минут та же тревога уходит снова", async () => {
+    // Отправка так и не закончилась: строка тревоги записана, а «ушла» нет
+    const stuck = createAlerts({ db: database.db, clock, notifier: { send: () => new Promise<void>(() => {}) } });
+    void stuck.raise("bot_error", "Бот не отвечает");
+    await new Promise((resolve) => setTimeout(resolve, 200));
+
+    const service = alerts();
+    clock.advance(60_000);
+    expect(await service.raise("bot_error", "Бот не отвечает")).toEqual({ status: "suppressed" });
+    clock.advance(10 * 60_000);
+    expect(await service.raise("bot_error", "Бот не отвечает")).toEqual({ status: "sent" });
+    // Ушедшая тревога глушит повторы, как прежде
+    clock.advance(10 * 60_000);
+    expect(await service.raise("bot_error", "Бот не отвечает")).toEqual({ status: "suppressed" });
+    expect(sent).toHaveLength(1);
+  });
+
   it("100% повторяется раз в час, пока эксперт не нажал «вижу»", async () => {
     const service = alerts();
     await service.raise("budget_100", "100%");
@@ -78,6 +95,18 @@ describe("тревоги", () => {
     await service.raise("budget_100", "100%");
     await service.acknowledge("budget_100");
     clock.advance(5 * 3600_000);
+    expect(await service.raise("budget_100", "100%")).toEqual({ status: "suppressed" });
+    expect(sent).toHaveLength(1);
+  });
+
+  it("почасовой повтор 100% не дошёл, эксперт нажал «вижу» — больше не приходит", async () => {
+    const service = alerts();
+    await service.raise("budget_100", "100%");
+    clock.advance(61 * 60_000);
+    failNextSend = true;
+    expect(await service.raise("budget_100", "100%")).toMatchObject({ status: "failed" });
+    await service.acknowledge("budget_100");
+    clock.advance(10 * 60_000);
     expect(await service.raise("budget_100", "100%")).toEqual({ status: "suppressed" });
     expect(sent).toHaveLength(1);
   });

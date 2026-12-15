@@ -20,6 +20,18 @@ const nextConfig = {
       "./node_modules/.pnpm/@ykurilov+agent-chat-flows@*/node_modules/@ykurilov/agent-chat-flows/drizzle/**/*",
     ],
   },
+  async headers() {
+    // Кабинет в чужой рамке не открывается. Встраиваются только веб-чат `/c/…`, короткие ссылки `/i/…`, виджет и API
+    const noFraming = [
+      { key: "X-Frame-Options", value: "SAMEORIGIN" },
+      { key: "Content-Security-Policy", value: "frame-ancestors 'self'" },
+    ];
+    return [
+      { source: "/:path*", headers: [{ key: "X-Content-Type-Options", value: "nosniff" }] },
+      { source: "/", headers: noFraming },
+      { source: "/:path((?!c$|c/|i$|i/|web-chat|widget\\.js|api/).+)", headers: noFraming },
+    ];
+  },
   // Сквозные проверки: `next dev` не выгружает заранее собранные страницы, иначе их пересборка посреди теста длится секунды
   ...(process.env.E2E_KEEP_DEV_PAGES ? { onDemandEntries: { maxInactiveAge: 60 * 60 * 1000, pagesBufferLength: 100 } } : {}),
 };

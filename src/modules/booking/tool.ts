@@ -8,22 +8,31 @@ export const CALL_FREE_TIMES_TOOL = "call_free_times";
 export const BOOK_CALL_TOOL = "book_call";
 export const CHANGE_CALL_TOOL = "change_call";
 
-/** Сколько ближайших созвонов видит агент за один вызов. */
+/** Сколько ближайших созвонов видит агент за один вызов; последний попавший день виден целиком. */
 const SLOTS_PER_CALL = 12;
+
+function slotsOfWholeDays(slots: CallInterval[], timeZone: string): CallInterval[] {
+  const lastDay = slots[SLOTS_PER_CALL - 1] && localStartOf(slots[SLOTS_PER_CALL - 1]!.startsAt, timeZone).slice(0, 10);
+  if (!lastDay) return slots;
+  return slots.filter((slot, index) => index < SLOTS_PER_CALL || localStartOf(slot.startsAt, timeZone).slice(0, 10) === lastDay);
+}
 
 type Chat = { ownerId: string; chatId: string };
 
 /** Запись этого чата, как её видит агент. */
 export interface CallBookingView extends CallInterval {
+  id: string;
   meetingLink: string | null;
 }
 
 /** Что инструментам записи нужно от приложения: живой разговор и «Проверка» дают своё (участник, последствия записи). */
 export interface CallBookingPort {
-  freeTimes(chat: Chat): Promise<{ timeZone: string; callMinutes: number; slots: CallInterval[]; booking: CallBookingView | null }>;
-  book(chat: Chat, start: string): Promise<{ ok: true; booking: CallBookingView; timeZone: string } | { ok: false; reason: CallRefusal; booking?: CallBookingView; timeZone: string }>;
-  reschedule(chat: Chat, start: string): Promise<{ ok: true; booking: CallBookingView; timeZone: string } | { ok: false; reason: CallRefusal; timeZone: string }>;
-  cancel(chat: Chat): Promise<{ ok: boolean }>;
+  /** `bookings` — все будущие записи человека по времени: после склейки карточек их бывает несколько. */
+  freeTimes(chat: Chat, from?: string): Promise<{ timeZone: string; callMinutes: number; slots: CallInterval[]; bookings: CallBookingView[] }>;
+  /** `reminder` — придёт ли человеку напоминание за час: на скорый созвон его не будет. */
+  book(chat: Chat, start: string): Promise<{ ok: true; booking: CallBookingView; timeZone: string; reminder: boolean } | { ok: false; reason: CallRefusal; booking?: CallBookingView; timeZone: string }>;
+  reschedule(chat: Chat, start: string, bookingId?: string): Promise<{ ok: true; booking: CallBookingView; timeZone: string; reminder: boolean } | { ok: false; reason: CallRefusal; timeZone: string }>;
+  cancel(chat: Chat, bookingId?: string): Promise<{ ok: true } | { ok: false; reason: CallRefusal }>;
 }
 
 const REFUSALS: Record<CallRefusal, string> = {
@@ -31,6 +40,7 @@ const REFUSALS: Record<CallRefusal, string> = {
   bad_time: `start — только значение start из ${CALL_FREE_TIMES_TOOL}.`,
   has_booking: `У человека уже есть запись. Сменить время — ${CHANGE_CALL_TOOL} с action "reschedule".`,
   no_booking: "У человека нет записи в будущем.",
+  which_booking: `У человека несколько записей. Уточни у него, о какой речь, и передай её bookingId из ${CALL_FREE_TIMES_TOOL}.`,
 };
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -59,13 +69,20 @@ export function createCallBookingTools(setting: CallBookingSetting, port: CallBo
         from: z.string().regex(DATE).optional().describe("День ГГГГ-ММ-ДД по часам эксперта, с которого показать время. Нет — ближайшее."),
       }),
       execute: async ({ from }) => {
-        const free = await port.freeTimes(chat);
-        const slots = free.slots.filter((slot) => !from || localStartOf(slot.startsAt, free.timeZone).slice(0, 10) >= from).slice(0, SLOTS_PER_CALL);
+        const free = await port.freeTimes(chat, from);
+        const slots = slotsOfWholeDays(
+          free.slots.filter((slot) => !from || localStartOf(slot.startsAt, free.timeZone).slice(0, 10) >= from),
+          free.timeZone,
+        );
         return {
           timeZone: free.timeZone,
           callMinutes: free.callMinutes,
           slots: slots.map((slot) => ({ start: localStartOf(slot.startsAt, free.timeZone), label: slotLabel(slot, free.timeZone) })),
-          booking: free.booking && view(free.booking, free.timeZone),
+          ...(free.bookings.length === 1 && { booking: view(free.bookings[0]!, free.timeZone) }),
+          ...(free.bookings.length > 1 && {
+            bookings: free.bookings.map((booking) => ({ bookingId: booking.id, ...view(booking, free.timeZone) })),
+            bookingsNote: `У человека несколько записей: переносишь или отменяешь — передай в ${CHANGE_CALL_TOOL} bookingId той, о которой он говорит.`,
+          }),
           ...(slots.length === 0 && { note: "Свободного времени нет: созвон сейчас не предлагай." }),
         };
       },
@@ -79,7 +96,9 @@ export function createCallBookingTools(setting: CallBookingSetting, port: CallBo
         return {
           ok: true as const,
           booking: view(result.booking, result.timeZone),
-          next: "Человек записан. За час до созвона он получит напоминание" + (result.booking.meetingLink ? " со ссылкой на встречу." : "."),
+          next: result.reminder
+            ? "Человек записан. За час до созвона он получит напоминание" + (result.booking.meetingLink ? " со ссылкой на встречу." : ".")
+            : "Человек записан. Созвон скоро, напоминания не будет: сразу назови ему время" + (result.booking.meetingLink ? " и дай ссылку на встречу." : "."),
         };
       },
     }),
@@ -88,16 +107,24 @@ export function createCallBookingTools(setting: CallBookingSetting, port: CallBo
       inputSchema: z.object({
         action: z.enum(["reschedule", "cancel"]),
         start: z.string().optional().describe(`Для переноса: start нового времени из ${CALL_FREE_TIMES_TOOL}`),
+        bookingId: z.string().optional().describe(`Какую запись менять, если их несколько: bookingId из ${CALL_FREE_TIMES_TOOL}`),
       }),
-      execute: async ({ action, start }) => {
+      execute: async ({ action, start, bookingId }) => {
         if (action === "cancel") {
-          const result = await port.cancel(chat);
-          return result.ok ? { ok: true as const, next: "Запись отменена, эксперт узнает об этом." } : { ok: false as const, error: REFUSALS.no_booking };
+          const result = await port.cancel(chat, bookingId);
+          return result.ok ? { ok: true as const, next: "Запись отменена, эксперт узнает об этом." } : { ok: false as const, error: REFUSALS[result.reason] };
         }
         if (!start) return { ok: false as const, error: REFUSALS.bad_time };
-        const result = await port.reschedule(chat, start);
+        const result = await port.reschedule(chat, start, bookingId);
         if (!result.ok) return { ok: false as const, error: REFUSALS[result.reason] };
-        return { ok: true as const, booking: view(result.booking, result.timeZone), next: "Запись перенесена, эксперт узнает об этом." };
+        return {
+          ok: true as const,
+          booking: view(result.booking, result.timeZone),
+          next: result.reminder
+            ? "Запись перенесена, эксперт узнает об этом."
+            : "Запись перенесена, эксперт узнает об этом. Созвон скоро, напоминания не будет: сразу назови человеку новое время" +
+              (result.booking.meetingLink ? " и дай ссылку на встречу." : "."),
+        };
       },
     }),
   };

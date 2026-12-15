@@ -70,7 +70,11 @@ export function SiteEmbed({ leadMagnetId, code, origin, sites, apiKey }: { leadM
  */
 function WidgetPreview({ code, mode }: { code: string; mode: WidgetMode }) {
   const [shown, setShown] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  // Какая попытка не загрузилась: новая попытка, смена кода или вида сама убирает ошибку
+  const [failedAttempt, setFailedAttempt] = useState<string | null>(null);
+  const attemptKey = `${code}:${mode}:${attempt}`;
+  const failed = failedAttempt === attemptKey;
   const frame = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -85,13 +89,15 @@ function WidgetPreview({ code, mode }: { code: string; mode: WidgetMode }) {
         widget.setAttribute("mode", mode);
         target.replaceChildren(widget);
       },
-      () => setFailed(true),
+      () => {
+        if (!removed) setFailedAttempt(`${code}:${mode}:${attempt}`);
+      },
     );
     return () => {
       removed = true;
       target.replaceChildren();
     };
-  }, [shown, code, mode]);
+  }, [shown, code, mode, attempt]);
 
   if (!shown)
     return (
@@ -108,7 +114,14 @@ function WidgetPreview({ code, mode }: { code: string; mode: WidgetMode }) {
     <div className="flex flex-col gap-2">
       {failed ? (
         <Alert variant="danger" title="Просмотр не загрузился">
-          Обновите страницу и попробуйте ещё раз.
+          <span className="flex flex-col gap-2">
+            Проверьте связь и попробуйте ещё раз.
+            <span>
+              <Button type="button" size="sm" variant="outline" onClick={() => setAttempt((value) => value + 1)}>
+                Повторить
+              </Button>
+            </span>
+          </span>
         </Alert>
       ) : null}
       <div
@@ -145,10 +158,20 @@ function loadWidgetScript(): Promise<void> {
 
 function AllowedSites({ leadMagnetId, sites }: { leadMagnetId: string; sites: string[] }) {
   const [state, formAction, pending] = useActionState<AllowedSitesState, FormData>(keepingFormOnSendFailure(saveAllowedSitesAction.bind(null, leadMagnetId)), {});
+  // «Сохранено» относится к тому, что отправили: правка после сохранения его убирает
+  const [edited, setEdited] = useState(false);
+  const submit = submitKeepingFields(formAction);
   return (
     <section className="flex flex-col gap-[var(--yk-space-3)]" aria-label="Сайты, где работает чат">
       <h3 className="font-semibold">Где работает чат</h3>
-      <form onSubmit={submitKeepingFields(formAction)} className="flex max-w-xl flex-col gap-2">
+      <form
+        onSubmit={(event) => {
+          setEdited(false);
+          submit(event);
+        }}
+        onChange={() => setEdited(true)}
+        className="flex max-w-xl flex-col gap-2"
+      >
         <Field label="Сайты" hint="По одному на строке: example.ru, а для всех поддоменов — *.example.ru. Пусто — чат работает на любом сайте.">
           <Textarea name="sites" rows={4} defaultValue={sites.join("\n")} placeholder="example.ru" spellCheck={false} />
         </Field>
@@ -159,7 +182,7 @@ function AllowedSites({ leadMagnetId, sites }: { leadMagnetId: string; sites: st
           <Button type="submit" loading={pending}>
             Сохранить сайты
           </Button>
-          {state.saved && !pending ? <span role="status">Сохранено</span> : null}
+          {state.saved && !pending && !edited ? <span role="status">Сохранено</span> : null}
         </div>
       </form>
       {state.error ? (

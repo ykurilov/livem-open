@@ -8,6 +8,8 @@ import { forwardRef, Fragment, useEffect, useLayoutEffect, useRef, useState, typ
 import type { WebChatHandoffState, WebChatItem } from "@/modules/web-chat/web-chat";
 import { MessengerLogo } from "@/ui/messenger-logos";
 import { useRememberedDraft } from "@/ui/remembered-draft";
+import { createLatestOnly } from "./latest-only";
+import { shrinkPhoto } from "./shrink-photo";
 import type { WebChatState } from "./use-web-chat";
 
 const MESSAGE_MAX_LENGTH = 2000;
@@ -20,7 +22,7 @@ const PHOTO_TYPES = "image/png,image/jpeg,image/gif,image/webp";
  * странице `/c/<код>` и в виджете на сайте. Части помечены `part`: в виджете сайт меняет их своим CSS через `::part(...)`.
  *
  * `voice` — микрофон в поле; `photos` — лидмагнит принимает фото клиента. `currentChatHref` — куда вести в идущий
- * разговор другого лидмагнита (у виджета такой ссылки нет). `feedFooter` — своё под лентой (у страницы — уведомления).
+ * разговор другого лидмагнита; `currentChatNewTab` — открывать её в новой вкладке (виджет на чужом сайте). `feedFooter` — своё под лентой (у страницы — уведомления).
  */
 export function WebChatView({
   chat,
@@ -32,6 +34,7 @@ export function WebChatView({
   headingLevel = 1,
   feedFooter,
   currentChatHref,
+  currentChatNewTab = false,
   rootRef,
   children,
 }: {
@@ -44,6 +47,7 @@ export function WebChatView({
   headingLevel?: 1 | 2 | 3;
   feedFooter?: ReactNode;
   currentChatHref?: (code: string) => string;
+  currentChatNewTab?: boolean;
   rootRef?: RefObject<HTMLDivElement | null>;
   children?: ReactNode;
 }) {
@@ -57,6 +61,7 @@ export function WebChatView({
   const dictation = useVoiceDictation({ voice: voice?.input, value: draft, setValue: setDraft, chatId: voice?.chatId ?? "" });
   const [photo, setPhoto] = useState<File | null>(null);
   const [photoError, setPhotoError] = useState<string | null>(null);
+  const shrinkLatest = useRef(createLatestOnly());
   const ready = status.kind === "ready";
 
   // Новые сообщения — вниз, если человек не листает историю выше
@@ -94,12 +99,15 @@ export function WebChatView({
     }
   }
 
-  function choosePhoto(file: File | null) {
+  async function choosePhoto(file: File | null) {
     setPhotoError(null);
     if (!file) return;
     if (!PHOTO_TYPES.split(",").includes(file.type)) return setPhotoError("Подойдёт фото PNG, JPG, GIF или WebP");
-    if (file.size > PHOTO_MAX_BYTES) return setPhotoError("Фото больше 10 МБ: пришлите поменьше");
-    setPhoto(file);
+    // Уменьшение тяжёлого фото идёт дольше лёгкого: выбранное позже не должно уступить место выбранному раньше
+    await shrinkLatest.current(shrinkPhoto(file), (shrunk) => {
+      if (shrunk.size > PHOTO_MAX_BYTES) return setPhotoError("Фото больше 10 МБ: пришлите поменьше");
+      setPhoto(shrunk);
+    });
   }
 
   const last = items.at(-1);
@@ -135,7 +143,7 @@ export function WebChatView({
               </p>
               <div className="web-chat__offer-actions">
                 {currentChatHref && (
-                  <Button href={currentChatHref(status.current.code)} size="sm">
+                  <Button href={currentChatHref(status.current.code)} size="sm" {...(currentChatNewTab && { target: "_blank", rel: "noreferrer" })}>
                     Перейти в текущий чат
                   </Button>
                 )}
@@ -193,7 +201,7 @@ export function WebChatView({
                 />
               </div>
               <div className="web-chat__field-actions">
-                {photos && <PhotoButton disabled={!ready || sending} onChosen={choosePhoto} />}
+                {photos && <PhotoButton disabled={!ready || sending} onChosen={(file) => void choosePhoto(file)} />}
                 {dictation.view && <VoiceButton view={dictation.view} disabled={!ready} />}
                 <Button
                   type="submit"

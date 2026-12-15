@@ -304,15 +304,22 @@ function checkProgram(settings: LeadMagnetSettings): void {
 }
 
 /** Проверяет настройки целиком; ошибка — понятным текстом (его видит и эксперт, и конструктор). */
-/** У одной страницы — одна метка кампании: иначе непонятно, какой продукт купили. */
+/** У одной страницы — одна метка кампании, у одной метки — один продукт: иначе непонятно, какой продукт купили. */
 function checkProductPages(products: readonly ProductLink[]): void {
   const campaigns = new Map<string, string>();
+  const titles = new Map<string, string>();
   for (const product of products) {
     const page = productPage(product);
     const known = campaigns.get(page);
     if (known !== undefined && known !== product.campaign)
       throw new InvalidLeadMagnetSettingsError(`Ссылки продуктов: у страницы ${page} две метки кампании («${known}» и «${product.campaign}») — одна страница, один продукт`);
     campaigns.set(page, product.campaign);
+    const title = titles.get(product.campaign);
+    if (title !== undefined && title !== product.title)
+      throw new InvalidLeadMagnetSettingsError(
+        `Ссылки продуктов: метка кампании «${product.campaign}» стоит у двух продуктов («${title}» и «${product.title}») — по ней не понять, что купили. Дайте им разные метки`,
+      );
+    titles.set(product.campaign, product.title);
   }
 }
 

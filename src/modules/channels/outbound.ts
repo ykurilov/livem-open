@@ -1,12 +1,16 @@
-import { and, eq, lt, or, sql, type AnyColumn, type SQL } from "drizzle-orm";
+import { and, eq, gt, isNotNull, lt, or, sql, type AnyColumn, type SQL } from "drizzle-orm";
 import type { Clock } from "../platform/clock";
 import type { Database, DatabaseExecutor } from "../platform/db";
 import type { JobEnqueuer } from "../platform/queue";
 import type { BotCredentials, ChannelAdapter, SendResult } from "./channel";
 import { videoMessageText, type ShownVideoLink } from "../videos/shown-video";
 import type { RateLimiter } from "./rate-limiter";
+import { conversationGoesOnSql } from "../conversations/after-end";
+import { callBookings } from "../booking/schema";
 import { passages } from "../conversations/schema";
 import { reopenAfterUndeliveredAnswer, reopenAfterUndeliveredReply } from "../inbox/undelivered-reply";
+import { people } from "../people/schema";
+import { productOrders } from "../purchases/schema";
 import { bots, outboundMessages, type OutboundKind } from "./schema";
 
 export type OutboundMessageRecord = typeof outboundMessages.$inferSelect;
@@ -82,6 +86,20 @@ const STUCK_BATCH = 500;
 /** Сообщение, не ушедшее из-за бота, после его починки отправляется, только если ему не больше трёх суток. */
 export const BOT_REPAIR_RESEND_WINDOW_DAYS = 3;
 const OUTDATED_ANSWER_ERROR = `бот не работал дольше ${BOT_REPAIR_RESEND_WINDOW_DAYS} суток, ответ устарел и не отправлен`;
+const ANSWER_AFTER_END_ERROR = "пока бот не работал, разговор закончился — ответ не отправлен";
+/** Ответ консультанта уже не уйдёт, бот тут ни при чём: вопрос человека — эксперту во «Входящие», без тревоги. */
+const ANSWER_UNDELIVERED_ERRORS = [REPLY_WINDOW_CLOSED_ERROR, OUTDATED_ANSWER_ERROR, ANSWER_AFTER_END_ERROR];
+/** Напоминание о созвоне снято перед отправкой: запись больше не действует или созвон уже идёт. */
+export const CALL_REMINDER_OUTDATED = "Напоминание снято: созвон отменён, перенесён или уже начался.";
+/** Напоминание об оплате снято перед отправкой: человек уже оплатил. */
+export const PAYMENT_REMINDER_PAID = "Напоминание снято: человек уже оплатил.";
+/** Напоминание об оплате снято перед отправкой: человек твёрдо отказался. */
+export const PAYMENT_REMINDER_DECLINED = "Напоминание снято: человек отказался от покупки.";
+/** Поздравление с покупкой снято перед отправкой: человек вернул деньги. */
+export const PURCHASE_CONGRATULATION_REFUNDED = "Поздравление снято: человек вернул деньги.";
+const CALL_REMINDER_PREFIX = "call-reminder:";
+const PAYMENT_REMINDER_PREFIX = "payment-reminder:";
+const PURCHASE_CONGRATULATION_PREFIX = "purchase-congratulate:";
 
 /** Записывает сообщение и ставит задачу отправки. Повторный вызов с тем же ключом ничего не меняет. */
 export async function enqueueOutbound(
@@ -171,7 +189,7 @@ export async function sendOutbound(deps: OutboundDependencies, outboundMessageId
     // Итог записан, а последствия — нет (работник упал после записи): доводим их
     if (message.outcomePending && message.status === "blocked") return { kind: "blocked", message };
     if (message.outcomePending && message.status === "failed") {
-      if (message.error === REPLY_WINDOW_CLOSED_ERROR) return { kind: "answerUndelivered", message, error: message.error };
+      if (message.error && ANSWER_UNDELIVERED_ERRORS.includes(message.error)) return { kind: "answerUndelivered", message, error: message.error };
       const temporary = message.attempts >= (deps.maxAttempts ?? DEFAULT_MAX_ATTEMPTS);
       return { kind: "failed", message, error: message.error ?? "", temporary };
     }
@@ -180,6 +198,14 @@ export async function sendOutbound(deps: OutboundDependencies, outboundMessageId
     // Пауза после rate_limited или временного сбоя ещё идёт — ранний дубль задачи передаёт отправку на её конец
     const waitMs = message.nextAttemptAt.getTime() - deps.clock.now().getTime();
     if (waitMs > 0) return { kind: "early", delaySeconds: Math.ceil(waitMs / 1000) };
+    // Напоминание ждало (пауза мессенджера, починка бота), а повод прошёл — снимаем молча: это не сбой
+    const outdated = await outdatedReminderError(tx, message.idempotencyKey, deps.clock.now());
+    if (outdated) {
+      await tx.update(outboundMessages).set({ status: "failed", error: outdated, awaitsBotRepair: false }).where(eq(outboundMessages.id, message.id));
+      return { kind: "nothing" };
+    }
+    const movedTo = await botAfterMessengerHandoff(tx, message);
+    if (movedTo) message.botId = movedTo;
     // Более раннее сообщение тому же человеку ещё не ушло (его шлёт соседняя задача или оно на паузе) — ждём его:
     // человек получает сообщения по порядку записи, даже когда работник берёт их разом (возврат после починки бота)
     const earlier = await earlierQueuedTo(tx, message);
@@ -273,19 +299,19 @@ export async function sendOutbound(deps: OutboundDependencies, outboundMessageId
         return { kind: "retry", delaySeconds };
       }
 
-      case "empty": {
-        // Отправлять нечего: повтор ничего не изменит, а эксперту тревога не нужна — бот исправен.
-        // Была одна картинка, а бот без картинок — эксперт видит именно это
-        const error = result.photosNotAllowed ? PHOTOS_NOT_ALLOWED_WARNING : EMPTY_MESSAGE_ERROR;
-        await tx.update(outboundMessages).set({ status: "failed", error }).where(eq(outboundMessages.id, message.id));
-        console.error(`Исходящее сообщение ${message.id} пустое, не отправлено`);
-        return { kind: "nothing" };
-      }
-
+      case "empty":
       case "photos_not_allowed": {
-        // Без картинки отправка уже была (attemptSend): сюда попасть нельзя, но и тревога тут ни к чему — бот исправен
-        await tx.update(outboundMessages).set({ status: "failed", error: PHOTOS_NOT_ALLOWED_WARNING }).where(eq(outboundMessages.id, message.id));
-        return { kind: "nothing" };
+        // Отправлять нечего: повтор ничего не изменит, а эксперту тревога не нужна — бот исправен.
+        // Была одна картинка, а бот без картинок — эксперт видит именно это. `photos_not_allowed` сюда не доходит:
+        // без картинки отправка уже была (attemptSend). Ответ консультанта не ушёл — вопрос человека эксперту
+        const error = result.reason === "photos_not_allowed" || result.photosNotAllowed ? PHOTOS_NOT_ALLOWED_WARNING : EMPTY_MESSAGE_ERROR;
+        const answer = message.kind === "consultant";
+        await tx
+          .update(outboundMessages)
+          .set({ status: "failed", error, ...(answer && withConsequences) })
+          .where(eq(outboundMessages.id, message.id));
+        if (result.reason === "empty") console.error(`Исходящее сообщение ${message.id} пустое, не отправлено`);
+        return answer ? { kind: "answerUndelivered", message, error } : { kind: "nothing" };
       }
 
       case "permanent": {
@@ -368,7 +394,8 @@ export async function requeueStuckOutbound(deps: Pick<OutboundDependencies, "db"
  * Бот снова в порядке (починили или вернулась связь): сообщения, не ушедшие из-за него за последние трое суток, ставятся
  * заново, по порядку записи; одному человеку они уходят по очереди (`earlierQueuedTo`), сколько бы задач работник ни брал разом. Запись та же, ключ повтора тот же — дважды сообщение не уйдёт. Старые просто перестают ждать;
  * устаревший ответ консультанта — эксперту во «Входящие», чтобы вопрос человека не потерялся.
- * Сообщения прохождения повторяются, только пока разговор идёт; ответ консультанта — и в завершённом разговоре (там итог и прощание).
+ * Сообщения прохождения повторяются, только пока разговор идёт (и после конца у вернувшегося); ответ консультанта — и в
+ * завершённом разговоре (там итог и прощание). Ответ в разговоре, кончившемся иначе, — эксперту во «Входящие».
  * Один запрос: пометку снимаем ровно с тех строк, что он разобрал, — помеченные позже ждут следующей починки.
  */
 export async function requeueAfterBotRepair(deps: Pick<OutboundDependencies, "db" | "queue">, botId: string): Promise<number> {
@@ -376,20 +403,25 @@ export async function requeueAfterBotRepair(deps: Pick<OutboundDependencies, "db
   const passageStillOpen = sql`exists (
     select 1 from ${passages}
     where ${passages.id} = ${outboundMessages.passageId}
-      and (${passages.status} = 'active' or (${passages.status} = 'completed' and ${outboundMessages.kind} = 'consultant'))
+      and (${conversationGoesOnSql()} or (${passages.status} = 'completed' and ${outboundMessages.kind} = 'consultant'))
   )`;
   const passageAllows = sql`(${outboundMessages.passageId} is null or ${passageStillOpen})`;
   const resend = sql`${fresh} and ${passageAllows}`;
   const ifResend = (value: SQL, column: AnyColumn) =>
     sql`case when ${resend} then ${value} else ${column} end`;
+  const outdatedAnswer = sql`(${outboundMessages.kind} = 'consultant' and not (${resend}))`;
+  const outdatedError = sql`case when ${fresh} then ${ANSWER_AFTER_END_ERROR} else ${OUTDATED_ANSWER_ERROR} end`;
   const handled = await deps.db
     .update(outboundMessages)
     .set({
       awaitsBotRepair: false,
       status: ifResend(sql`'queued'`, outboundMessages.status),
       attempts: ifResend(sql`0`, outboundMessages.attempts),
-      error: ifResend(sql`null`, outboundMessages.error),
-      // Срок попытки прежний, он уже прошёл: пауза не держит отправку, а потерянную задачу сразу подберёт подмётчик
+      error: sql`case when ${resend} then null when ${outdatedAnswer} then ${outdatedError} else ${outboundMessages.error} end`,
+      // Срок попытки прежний, он уже прошёл: пауза не держит отправку, а потерянную задачу сразу подберёт подмётчик.
+      // Устаревший ответ помечается «итог с последствиями» той же записью: упадёт передача во «Входящие» — её доведут
+      outcomePending: sql`${outboundMessages.outcomePending} or ${outdatedAnswer}`,
+      nextAttemptAt: sql`case when ${outdatedAnswer} then now() else ${outboundMessages.nextAttemptAt} end`,
     })
     .where(
       and(
@@ -406,7 +438,9 @@ export async function requeueAfterBotRepair(deps: Pick<OutboundDependencies, "db
       passageId: outboundMessages.passageId,
       idempotencyKey: outboundMessages.idempotencyKey,
       sentParts: outboundMessages.sentParts,
-      outdatedAnswer: sql<boolean>`${outboundMessages.kind} = 'consultant' and not ${fresh} and ${passageAllows}`,
+      // Устарел или разговор кончился, пока бот лежал: вопрос человека не должен потеряться
+      outdatedAnswer: sql<boolean>`${outboundMessages.kind} = 'consultant' and not (${resend})`,
+      error: sql<string>`${outboundMessages.error}`,
     });
   const requeued = handled.filter((message) => message.status === "queued").sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
   // Если задача не встанет, сообщение подберёт подмётчик зависших
@@ -414,12 +448,91 @@ export async function requeueAfterBotRepair(deps: Pick<OutboundDependencies, "db
   for (const answer of handled.filter((message) => message.outdatedAnswer)) {
     try {
       // Срок окна — по времени базы, как и выше
-      await reopenAfterUndeliveredAnswer(deps.db, answer, OUTDATED_ANSWER_ERROR, new Date());
+      await reopenAfterUndeliveredAnswer(deps.db, answer, answer.error, new Date());
+      await deps.db.update(outboundMessages).set({ outcomePending: false }).where(eq(outboundMessages.id, answer.id));
     } catch (error) {
+      // Пометка итога осталась: подмётчик поставит задачу отправки, а она доведёт передачу (`answerUndelivered`)
       console.error(`Устаревший ответ ${answer.id} не передан во «Входящие»:`, error instanceof Error ? error.message : String(error));
     }
   }
   return requeued.length;
+}
+
+/**
+ * Напоминание, чей повод прошёл, — текст причины снятия; иначе `null`. Созвон: запись отменена, перенесена или созвон
+ * уже начался (по часам приложения). Оплата: человек уже оплатил.
+ */
+async function outdatedReminderError(db: DatabaseExecutor, idempotencyKey: string, now: Date): Promise<string | null> {
+  if (idempotencyKey.startsWith(CALL_REMINDER_PREFIX)) {
+    const [live] = await db
+      .select({ id: callBookings.id })
+      .from(callBookings)
+      .where(and(sql`${callBookings.id}::text = ${idempotencyKey.slice(CALL_REMINDER_PREFIX.length)}`, eq(callBookings.status, "booked"), gt(callBookings.startsAt, now)));
+    return live ? null : CALL_REMINDER_OUTDATED;
+  }
+  if (idempotencyKey.startsWith(PAYMENT_REMINDER_PREFIX)) {
+    const passageId = idempotencyKey.slice(PAYMENT_REMINDER_PREFIX.length);
+    const [state] = await db
+      .select({ purchasedAt: passages.purchasedAt, saleAnswer: passages.saleAnswer, summary: passages.summary })
+      .from(passages)
+      .where(sql`${passages.id}::text = ${passageId}`);
+    if (!state) return null;
+    const [paidOnce] = await db
+      .select({ id: productOrders.id })
+      .from(productOrders)
+      .where(and(sql`${productOrders.passageId}::text = ${passageId}`, isNotNull(productOrders.paidAt)))
+      .limit(1);
+    if (state.purchasedAt || paidOnce) return PAYMENT_REMINDER_PAID;
+    return state.saleAnswer?.firm || state.summary?.outcome === "declined" ? PAYMENT_REMINDER_DECLINED : null;
+  }
+  if (idempotencyKey.startsWith(PURCHASE_CONGRATULATION_PREFIX)) {
+    const [state] = await db
+      .select({ purchasedAt: passages.purchasedAt })
+      .from(passages)
+      .where(sql`${passages.id}::text = ${idempotencyKey.slice(PURCHASE_CONGRATULATION_PREFIX.length)}`);
+    return state && !state.purchasedAt ? PURCHASE_CONGRATULATION_REFUNDED : null;
+  }
+  return null;
+}
+
+/**
+ * Отмена созвона и напоминание о нём записаны на веб-бота, а человек тем временем перешёл в мессенджер: они уходят
+ * его нынешнему боту, иначе веб-чат «примет» их в уже закрытую вкладку. Возвращает бота, если его пришлось сменить.
+ */
+async function botAfterMessengerHandoff(db: DatabaseExecutor, message: OutboundMessageRecord): Promise<string | null> {
+  if (message.kind !== "call_cancel" && !message.idempotencyKey.startsWith(CALL_REMINDER_PREFIX)) return null;
+  const [row] = await db
+    .select({ messageChannel: bots.channel, personBotId: people.botId })
+    .from(people)
+    .innerJoin(bots, eq(bots.id, message.botId))
+    .where(eq(people.id, message.personId));
+  if (!row || row.messageChannel !== "web" || row.personBotId === message.botId) return null;
+  await db.update(outboundMessages).set({ botId: row.personBotId }).where(eq(outboundMessages.id, message.id));
+  return row.personBotId;
+}
+
+/**
+ * Неушедшее сообщение тому же человеку через того же бота, записанное раньше исходящего с ключом `idempotencyKey`
+ * (его ещё нет — раньше любое). Касание сценария идёт мимо очереди и ждёт его, чтобы не обогнать.
+ */
+export async function earlierQueuedMessage(
+  db: DatabaseExecutor,
+  input: { personId: string; botId: string; idempotencyKey: string },
+): Promise<{ nextAttemptAt: Date } | null> {
+  const [earlier] = await db
+    .select({ nextAttemptAt: outboundMessages.nextAttemptAt })
+    .from(outboundMessages)
+    .where(
+      and(
+        eq(outboundMessages.personId, input.personId),
+        eq(outboundMessages.botId, input.botId),
+        eq(outboundMessages.status, "queued"),
+        sql`coalesce((${outboundMessages.createdAt}, ${outboundMessages.id}) < (select o.created_at, o.id from ${outboundMessages} o where o.idempotency_key = ${input.idempotencyKey}), true)`,
+      ),
+    )
+    .orderBy(outboundMessages.createdAt)
+    .limit(1);
+  return earlier ?? null;
 }
 
 /** Самое раннее неушедшее сообщение тому же человеку через того же бота, записанное до этого. */

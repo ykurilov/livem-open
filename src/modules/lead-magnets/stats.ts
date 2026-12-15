@@ -272,6 +272,8 @@ export async function programReport(db: DatabaseExecutor, usage: Pick<ChatStorag
               eq(outboundMessages.status, "sent"),
               // Поздравление с покупкой и напоминание об оплате — не касания программы
               ...PURCHASE_OUTREACH_KEY_PREFIXES.map((prefix) => notLike(outboundMessages.idempotencyKey, `${prefix}%`)),
+              // Продолжение после перехода из веб-чата в мессенджер — ответ на «Старт», а не касание программы
+              notLike(outboundMessages.idempotencyKey, "handoff:%"),
             ),
           )
           .orderBy(asc(outboundMessages.createdAt)),

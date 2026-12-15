@@ -21,7 +21,7 @@ import { people } from "../people/schema";
 import { createPassageConversationStore } from "../conversations/passage-store";
 import { PREVIEW_MEDIUM, previewTrackingCode } from "./preview-code";
 import { providerOutage } from "../../../tests/integration/live-dialog-kit";
-import { requeueStuckOutbound } from "../channels";
+import { bots, outboundMessages, requeueAfterBotRepair, requeueStuckOutbound } from "../channels";
 import { PURCHASE_USAGE_SOURCE } from "./outreach-keys";
 
 // 14:00 по Москве 21 октября
@@ -284,6 +284,24 @@ describe("отчёт «Покупки»", () => {
     expect(await purchaseReport(kit.db, lead.leadMagnetId)).toMatchObject({ ordered: 1, paid: 0, refunded: 1 });
   });
 
+  it("поздравление ждало паузы мессенджера, а человек вернул деньги — оно не уходит", async () => {
+    await start();
+    await say("Дайте ссылку на курс");
+    const { trackingCode } = await passage();
+    const orderId = `gc-${randomUUID().slice(0, 6)}`;
+    kit.channel.failNext({ ok: false, reason: "rate_limited", retryAfterMs: 10 * 60_000 });
+    await notify({ event: "order_paid", id: orderId, status: "Завершён", utm_content: trackingCode });
+    await kit.runDue();
+    expect(await firstMessagesToPerson()).toEqual(["Поздравляю с покупкой курса! 🎉"]);
+    expect(kit.textsTo(person).filter((text) => /поздравля/i.test(text))).toEqual([]);
+
+    await notify({ event: "order_refunded", id: orderId, status: "Возврат", utm_content: trackingCode });
+    kit.clock.advance(15 * 60_000);
+    await kit.drain();
+
+    expect(kit.textsTo(person).filter((text) => /поздравля/i.test(text))).toEqual([]);
+  });
+
   it("лидмагнит без ссылок продуктов и заказов — без отчёта", async () => {
     const lead = await kit.publish({ instruction: SETTINGS.instruction });
     expect(await purchaseReport(kit.db, lead.leadMagnetId)).toBeNull();
@@ -331,6 +349,28 @@ describe("находки ревью", () => {
     await kit.runDue();
     await say("Я оплатил, дошло?");
     expect(lastText()).toBe("Да, оплата уже дошла, всё в порядке.");
+  });
+
+  it("payment_check после поздравления и возврата денег — честно «оплату вернули», а не «уже учтена»", async () => {
+    await start();
+    await say("Дайте ссылку на курс");
+    const { trackingCode } = await passage();
+    const orderId = `gc-${randomUUID().slice(0, 6)}`;
+    await notify({ event: "order_paid", id: orderId, status: "Завершён", utm_content: trackingCode });
+    await kit.runDue();
+    await notify({ event: "order_refunded", id: orderId, status: "Возврат", utm_content: trackingCode });
+    await kit.drain();
+    let result: unknown;
+    const script = kit.reply;
+    kit.reply = (call) => {
+      if (call.lastToolResult !== undefined) result = call.lastToolResult;
+      return script(call);
+    };
+
+    await say("Я оплатил, дошло?");
+
+    expect(result).toMatchObject({ value: { ok: true, paid: false } });
+    expect(JSON.stringify(result)).toContain("вернули");
   });
 
   it("поздравление без «0 ₽»; отчёт складывает суммы по валютам", async () => {
@@ -841,6 +881,26 @@ describe("находки аудита", () => {
     expect((await passage()).purchaseCongratulatedAt).not.toBeNull();
   });
 
+  it("payment_check нашёл оплату, и тем же ходом finish_dialog — поздравление не теряется, один раз", async () => {
+    await start();
+    await notify({ event: "order_paid", id: `gc-${randomUUID().slice(0, 6)}`, status: "Завершён", email: "pay5@mail.ru" });
+    kit.reply = (call) => {
+      const result = call.lastToolResult === undefined ? "" : JSON.stringify(call.lastToolResult);
+      if (result.includes("Оплата есть"))
+        return {
+          toolCalls: [{ toolName: "finish_dialog", input: { goal: "Цель", stuckAt: "Застрял", chosenStep: "Курс", outcome: "agreed", answer: "Доступ к курсу открыт в кабинете." } }],
+        };
+      if (call.lastToolResult !== undefined) return { text: "Готово." };
+      return scripted(call);
+    };
+
+    await say("Я оплатил с pay5@mail.ru");
+    await kit.drain();
+
+    expect(kit.textsTo(person).some((text) => text.includes("Доступ к курсу открыт в кабинете."))).toBe(true);
+    expect(kit.textsTo(person).filter((text) => /поздравля/i.test(text))).toHaveLength(1);
+  });
+
   it("ответ хода с найденной оплатой записан, а отметки нет (упал между ними): запасная задача второго поздравления не пишет", async () => {
     await start();
     await notify({ event: "order_paid", id: `gc-${randomUUID().slice(0, 6)}`, status: "Завершён", email: "pay3@mail.ru" });
@@ -946,5 +1006,191 @@ describe("находки аудита", () => {
     await notify({ event: "order_paid", id: `gc-${randomUUID().slice(0, 6)}`, status: "Завершён", utm_content: trackingCode });
     await createPassageConversationStore(kit.db, kit.clock).finish(chatId, { goal: "Цель", stuckAt: "Застрял", chosenStep: "Шаг", outcome: "declined" });
     expect((await passage()).summary?.outcome).toBe("agreed");
+  });
+});
+
+describe("находки аудита 18", () => {
+  it("напоминание об оплате ждало починки бота, а человек оплатил — после починки не уходит", async () => {
+    await start();
+    await say("Беру курс");
+    const { id, trackingCode } = await passage();
+    kit.clock.set(new Date("2026-10-22T08:00:00Z"));
+    await kit.runDue("outbound-send");
+    // Бот сломан: напоминание записано и ждёт починки
+    await database.pool.query("update app.outbound_messages set status = 'failed', awaits_bot_repair = true, created_at = now() where idempotency_key = $1", [`payment-reminder:${id}`]);
+
+    await notify({ event: "order_paid", id: `gc-${randomUUID().slice(0, 6)}`, status: "Завершён", utm_content: trackingCode });
+    await requeueAfterBotRepair({ db: kit.db, queue: kit.queue }, kit.bot.id);
+    await kit.drain();
+    expect(kit.textsTo(person).filter((text) => text.startsWith("Напоминаю про курс"))).toEqual([]);
+    expect(kit.textsTo(person)).toContain("Поздравляю с покупкой курса! 🎉");
+  });
+
+  it("напоминание об оплате записано, а человек оплатил до отправки — не уходит", async () => {
+    await start();
+    await say("Беру курс");
+    const { id, trackingCode } = await passage();
+    kit.clock.set(new Date("2026-10-22T08:00:00Z"));
+    await kit.runDue("outbound-send");
+    // Напоминание записано, отправка ещё в очереди — а человек уже оплатил
+    expect((await outboundOf(kit)).some((row) => row.idempotencyKey === `payment-reminder:${id}` && row.status === "queued")).toBe(true);
+    await notify({ event: "order_paid", id: `gc-${randomUUID().slice(0, 6)}`, status: "Завершён", utm_content: trackingCode });
+    await kit.drain();
+    expect(kit.textsTo(person).filter((text) => text.startsWith("Напоминаю про курс"))).toEqual([]);
+  });
+
+  it("payment_check: поздравление записано, пока проверка шла к замку, — «уже учтена», без второго поздравления", async () => {
+    await start();
+    await say("Дайте ссылку на курс");
+    const { id, chatId, trackingCode } = await passage();
+    await notify({ event: "order_paid", id: `gc-${randomUUID().slice(0, 6)}`, status: "Завершён", utm_content: trackingCode });
+    expect((await passage()).purchaseCongratulatedAt).toBeNull();
+
+    // Задача поздравления держит прохождение и ставит отметку: проверка прочла прохождение до неё, а замок ждёт
+    const congratulating = await database.pool.connect();
+    let checking: Promise<unknown> | undefined;
+    try {
+      await congratulating.query("begin");
+      await congratulating.query("select id from app.passages where id = $1 for update", [id]);
+      await congratulating.query("update app.passages set purchase_congratulated_at = now() where id = $1", [id]);
+      checking = passagePurchasePort({ db: kit.db, queue: kit.queue, clock: kit.clock }).check(chatId, "late@mail.ru");
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      await congratulating.query("commit");
+    } finally {
+      congratulating.release();
+    }
+    expect(await checking).toEqual({ kind: "already_congratulated" });
+  });
+
+  it("человек перешёл в мессенджер, пока модель писала поздравление, — оно уходит через новый бот", async () => {
+    await start();
+    await say("Дайте ссылку на курс");
+    const { id, trackingCode, personId } = await passage();
+    await notify({ event: "order_paid", id: `gc-${randomUUID().slice(0, 6)}`, status: "Завершён", utm_content: trackingCode });
+    const [messengerBot] = await kit.db
+      .insert(bots)
+      .values({ channel: "telegram", title: "Новый бот", externalId: `ext-${randomUUID()}`, username: "new_bot", tokenEncrypted: "x", webhookSecret: `secret-${randomUUID()}` })
+      .returning();
+    const writer = {
+      writeFirst: async () => {
+        await kit.db.update(people).set({ botId: messengerBot!.id, externalUserId: "messenger-user" }).where(eq(people.id, personId));
+        return { kind: "answer" as const, text: "Поздравляю, курс ваш!", video: null, image: null };
+      },
+    };
+    await reactions.congratulatePurchase({ db: kit.db, queue: kit.queue, clock: kit.clock, writer }, id);
+    const [congratulation] = await kit.db.select().from(outboundMessages).where(eq(outboundMessages.idempotencyKey, `purchase-congratulate:${id}`));
+    expect(congratulation?.botId).toBe(messengerBot!.id);
+  });
+});
+
+describe("находки аудита 20", () => {
+  const reminderTexts = () => kit.textsTo(person).filter((text) => text.startsWith("Напоминаю про курс"));
+  const congratulationTexts = () => kit.textsTo(person).filter((text) => /поздравля/i.test(text));
+
+  it("напоминание об оплате ждало починки бота, а человек твёрдо отказался — после починки не уходит", async () => {
+    await start();
+    await say("Беру курс");
+    const { id } = await passage();
+    kit.clock.set(new Date("2026-10-22T08:00:00Z"));
+    await kit.runDue("outbound-send");
+    await database.pool.query("update app.outbound_messages set status = 'failed', awaits_bot_repair = true, created_at = now() where idempotency_key = $1", [`payment-reminder:${id}`]);
+    await kit.db.update(passages).set({ saleAnswer: { reason: "price", firm: true, softHandled: true, lastOfferDay: 1 } }).where(eq(passages.id, id));
+
+    await requeueAfterBotRepair({ db: kit.db, queue: kit.queue }, kit.bot.id);
+    await kit.drain();
+    expect(reminderTexts()).toEqual([]);
+  });
+
+  it("напоминание об оплате записано, а разговор закончился отказом до отправки — не уходит", async () => {
+    await start();
+    await say("Беру курс");
+    const { id, chatId } = await passage();
+    kit.clock.set(new Date("2026-10-22T08:00:00Z"));
+    await kit.runDue("outbound-send");
+    expect((await outboundOf(kit)).some((row) => row.idempotencyKey === `payment-reminder:${id}` && row.status === "queued")).toBe(true);
+    await createPassageConversationStore(kit.db, kit.clock).finish(chatId, { goal: "Цель", stuckAt: "Застрял", chosenStep: "Подумаю", outcome: "declined" });
+
+    await kit.drain();
+    expect(reminderTexts()).toEqual([]);
+  });
+
+  it("поздравление не ушло, а возврат пришёл до пометки «ждёт починки бота» — после починки поздравление не уходит", async () => {
+    await start();
+    await say("Дайте ссылку на курс");
+    const { id, trackingCode } = await passage();
+    const orderId = `gc-${randomUUID().slice(0, 6)}`;
+    await notify({ event: "order_paid", id: orderId, status: "Завершён", utm_content: trackingCode });
+    await kit.runDue("outbound-send");
+    const key = `purchase-congratulate:${id}`;
+    // Итог «не ушло» записан, а последствия (проверка бота, пометка «ждёт починки») ещё не доведены
+    await database.pool.query("update app.outbound_messages set status = 'failed', outcome_pending = true, created_at = now() where idempotency_key = $1", [key]);
+    kit.clock.advance(1_000);
+    await notify({ event: "order_refunded", id: orderId, status: "Возврат", utm_content: trackingCode });
+    await kit.runDue("outbound-send");
+    expect((await passage()).purchasedAt).toBeNull();
+    // Проверка бота: бот сломан — сообщение ждёт починки
+    await database.pool.query("update app.outbound_messages set outcome_pending = false, awaits_bot_repair = true where idempotency_key = $1", [key]);
+
+    await requeueAfterBotRepair({ db: kit.db, queue: kit.queue }, kit.bot.id);
+    await kit.drain();
+    expect(congratulationTexts()).toEqual([]);
+  });
+
+  it("ход с найденной оплатой закрыл разговор (finish_dialog) и упал после записи прощания — поздравление всё равно уходит", async () => {
+    await start();
+    await notify({ event: "order_paid", id: `gc-${randomUUID().slice(0, 6)}`, status: "Завершён", email: "pay6@mail.ru" });
+    const { id: passageId } = await passage();
+    kit.reply = (call) => {
+      const result = call.lastToolResult === undefined ? "" : JSON.stringify(call.lastToolResult);
+      if (result.includes("Оплата есть"))
+        return {
+          toolCalls: [{ toolName: "finish_dialog", input: { goal: "Цель", stuckAt: "Застрял", chosenStep: "Курс", outcome: "agreed", answer: "Доступ к курсу открыт в кабинете." } }],
+        };
+      if (call.lastToolResult !== undefined) return { text: "Готово." };
+      return scripted(call);
+    };
+    // Пометка «отвечено» падает: ответ с прощанием уже в исходящих, транзакция после него не прошла
+    const crash = `crash_${randomUUID().slice(0, 8)}`;
+    await database.pool.query(`create function app.${crash}() returns trigger language plpgsql as $$ begin raise exception 'упал после записи прощания'; end $$`);
+    await database.pool.query(
+      `create trigger ${crash} before update of answered_at on app.inbound_messages for each row
+       when (new.passage_id = '${passageId}' and new.answered_at is not null) execute function app.${crash}()`,
+    );
+    try {
+      await say("Я оплатил с pay6@mail.ru");
+    } catch {
+      // Работник упал вместе с ходом
+    } finally {
+      await database.pool.query(`drop trigger ${crash} on app.inbound_messages; drop function app.${crash}()`);
+    }
+    expect((await outboundOf(kit)).some((row) => row.passageId === passageId && row.text.includes("Доступ к курсу открыт в кабинете."))).toBe(true);
+
+    await kit.drain();
+    expect(congratulationTexts()).toHaveLength(1);
+  });
+
+  it("прохождение перешло к другой записи человека, пока модель писала поздравление, — оно уходит этой записи через её бот", async () => {
+    await start();
+    await say("Дайте ссылку на курс");
+    const { id, trackingCode } = await passage();
+    await notify({ event: "order_paid", id: `gc-${randomUUID().slice(0, 6)}`, status: "Завершён", utm_content: trackingCode });
+    const [messengerBot] = await kit.db
+      .insert(bots)
+      .values({ channel: "telegram", title: "Бот мессенджера", externalId: `ext-${randomUUID()}`, username: "merged_bot", tokenEncrypted: "x", webhookSecret: `secret-${randomUUID()}` })
+      .returning();
+    const [merged] = await kit.db
+      .insert(people)
+      .values({ channel: "telegram", botId: messengerBot!.id, externalUserId: `merged-${randomUUID().slice(0, 8)}`, displayName: "Склеенная запись" })
+      .returning();
+    const writer = {
+      writeFirst: async () => {
+        // Склейка карточек: прохождение теперь у другой записи человека
+        await kit.db.update(passages).set({ personId: merged!.id }).where(eq(passages.id, id));
+        return { kind: "answer" as const, text: "Поздравляю, курс ваш!", video: null, image: null };
+      },
+    };
+    await reactions.congratulatePurchase({ db: kit.db, queue: kit.queue, clock: kit.clock, writer }, id);
+    const [congratulation] = await kit.db.select().from(outboundMessages).where(eq(outboundMessages.idempotencyKey, `purchase-congratulate:${id}`));
+    expect(congratulation).toMatchObject({ personId: merged!.id, botId: messengerBot!.id });
   });
 });

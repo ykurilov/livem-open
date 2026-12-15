@@ -216,7 +216,7 @@ export function SettingsTab({ leadMagnetId, draft, draftVersionId, videos, image
       <Field label="Основная инструкция" hint="Кто агент, как говорит, что можно и нельзя. Действует на всех этапах.">
         <Textarea rows={10} value={settings.flow.common} onChange={(event) => updateCommon(event.target.value)} />
       </Field>
-      <Field label="Чем агент начинает разговор (обязательно)" hint="Без него бот молчит, пока человек не напишет сам.">
+      <Field label="Чем агент начинает разговор (обязательно)" hint="Первое сообщение бота человеку. Без него лидмагнит не опубликовать.">
         <Textarea rows={3} value={settings.firstMessage} onChange={(event) => update({ firstMessage: event.target.value })} />
       </Field>
       {textFields.map(({ key, label, rows, hint }) => (

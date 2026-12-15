@@ -4,7 +4,9 @@ import { entryLinks } from "../lead-magnets/schema";
 import { people } from "../people/schema";
 import type { DatabaseExecutor } from "../platform/db";
 import { SenlerError } from "./api";
-import { senlerAddedSubscribers, senlerConnections, senlerLeadMagnetGroups } from "./schema";
+import type { Clock } from "../platform/clock";
+import type { JobEnqueuer } from "../platform/queue";
+import { senlerAddedSubscribers, senlerConnections, senlerLeadMagnetGroups, senlerSubscribeAttempts } from "./schema";
 import { findSenlerAccess, type SenlerDependencies } from "./settings";
 
 /** Для эксперта, когда упало не в Senler, а у нас: подробности — только в журнале сервера. */
@@ -27,8 +29,12 @@ export async function subscribeToSenler(deps: SenlerDependencies, passageId: str
   if (!row) return;
   const access = await findSenlerAccess(db, deps.cipher, row.botId);
   if (!access) return;
-  const groupId = await senlerGroupFor(db, row.botId, row.leadMagnetId);
-  if (!groupId) return;
+  // Эксперт выключил добавление (группы нет) — не добавляем. Группа — та, что была при приходе: эксперт мог сменить её, пока
+  // задача ждала повтора. Задача без записи попытки — группа сейчас
+  const currentGroupId = await senlerGroupFor(db, row.botId, row.leadMagnetId);
+  if (!currentGroupId) return;
+  const [attempt] = await db.select({ groupId: senlerSubscribeAttempts.groupId }).from(senlerSubscribeAttempts).where(eq(senlerSubscribeAttempts.passageId, passageId));
+  const groupId = attempt?.groupId ?? currentGroupId;
   const added = { botId: row.botId, vkUserId: row.vkUserId, groupId };
   const [already] = await db
     .select({ groupId: senlerAddedSubscribers.groupId })
@@ -48,6 +54,21 @@ export async function subscribeToSenler(deps: SenlerDependencies, passageId: str
   }
   await db.insert(senlerAddedSubscribers).values(added).onConflictDoNothing();
   await db.update(senlerConnections).set({ lastError: null, lastErrorAt: null }).where(eq(senlerConnections.botId, row.botId));
+}
+
+/**
+ * Пришёл по ссылке (или перешёл из веб-чата в бот) — задача добавить в Senler, только если у бота Senler и выбрана группа.
+ * Группа и время записываются как попытка: от них считает повторы подметальщик (`sweepSenlerSubscriptions`).
+ */
+export async function queueSenlerSubscribe(
+  deps: { db: DatabaseExecutor; queue: JobEnqueuer; clock: Clock },
+  botId: string,
+  passage: { id: string; leadMagnetId: string },
+): Promise<void> {
+  const groupId = await senlerGroupFor(deps.db, botId, passage.leadMagnetId);
+  if (!groupId) return;
+  await deps.db.insert(senlerSubscribeAttempts).values({ passageId: passage.id, groupId, createdAt: deps.clock.now() }).onConflictDoNothing();
+  await deps.queue.enqueue("senler-subscribe", { passageId: passage.id }, { singletonKey: passage.id });
 }
 
 /** Группа Senler, куда добавить пришедшего в этот лидмагнит на этом боте; не задана — `null`. */

@@ -16,6 +16,7 @@ import { findLeadMagnetByPreviewChat, getLeadMagnet, setPreviewChat, type LeadMa
 import { CABINET_OWNER_ID, previewOwnerId } from "../platform/cabinet-owner";
 import { systemClock, type Clock } from "../platform/clock";
 import type { Database } from "../platform/db";
+import { decodePathSegment } from "../platform/path-segment";
 import { turnChatId } from "../platform/turn-request";
 import { createTurnTails } from "../platform/turn-tails";
 import { previewFarewellStorage } from "./preview-farewell";
@@ -187,7 +188,9 @@ export function createPreviewEndpoint(options: PreviewEndpointOptions): PreviewE
   const resolveUser = async (request: Request) => {
     if (!(await options.resolveUser(request))) return null;
     const [chatId] = new URL(request.url).pathname.slice(PREVIEW_BASE_PATH.length + 1).split("/");
-    return { id: chatId && chatId !== "models" ? await ownerOf(decodeURIComponent(chatId)) : CABINET_OWNER_ID };
+    // Битый `%` — не чат: дальше его отвергнет `fetch` ответом 404
+    const decoded = chatId ? decodePathSegment(chatId) : null;
+    return { id: decoded && decoded !== "models" ? await ownerOf(decoded) : CABINET_OWNER_ID };
   };
   // Сценарий «Проверки»: ответы, написанные первым, остаются в чате эксперта — своей доставки не нужно
   const clock = options.clock ?? systemClock;
@@ -332,13 +335,16 @@ export function createPreviewEndpoint(options: PreviewEndpointOptions): PreviewE
 
   /** Метки исправленных ответов и «Убрать правку»: `GET …/:chatId/corrections`, `DELETE …/:chatId/corrections/:id`. */
   async function handleCorrections(request: Request, segments: string[]): Promise<Response> {
-    const chatId = decodeURIComponent(segments[0]!);
+    const chatId = decodePathSegment(segments[0]!);
+    if (chatId === null) return Response.json({ error: { kind: "not_found" } }, { status: 404 });
     const lead = await findLeadMagnetByPreviewChat(db, chatId);
     if (!lead) return Response.json({ error: { kind: "not_found" } }, { status: 404 });
     const method = request.method.toUpperCase();
     if (method === "GET" && segments.length === 2) return Response.json({ edited: await corrections.editedAnswers(lead, chatId) });
     if (method === "DELETE" && segments.length === 3) {
-      const result = await corrections.remove(lead, chatId, decodeURIComponent(segments[2]!));
+      const correctionId = decodePathSegment(segments[2]!);
+      if (correctionId === null) return Response.json({ error: { kind: "not_found" } }, { status: 404 });
+      const result = await corrections.remove(lead, chatId, correctionId);
       if (result === "removed") return new Response(null, { status: 204 });
       if (result === "not_found") return Response.json({ error: { kind: "not_found" } }, { status: 404 });
       const message = result === "resolved" ? "Эту правку конструктор уже разобрал, убрать её нельзя." : "Дождитесь ответа консультанта и попробуйте ещё раз.";
@@ -508,7 +514,8 @@ export function createPreviewEndpoint(options: PreviewEndpointOptions): PreviewE
       // Адреса тестового чата для доски: свои права и свои ответы, до обычного чата
       if (segments[0] === "flow-test" || segments[1] === "flow-test") return flowTest.handle(request, segments);
       if (segments[0] && segments[1] === "corrections") return handleCorrections(request, segments);
-      const requestedChat = segments[0] ? decodeURIComponent(segments[0]) : "";
+      const requestedChat = segments[0] ? decodePathSegment(segments[0]) : "";
+      if (requestedChat === null) return Response.json({ error: { kind: "not_found" } }, { status: 404 });
       // Без чата (меню моделей, настройки вложений) — сервис без лидмагнита: такие запросы модель не зовут
       if (!requestedChat || requestedChat === "models" || requestedChat === "attachments") return plain().fetch(request);
 
@@ -650,7 +657,7 @@ export function createPreviewEndpoint(options: PreviewEndpointOptions): PreviewE
         // Как «Старт» в боте: сначала событие сценария, потом консультант продолжает первым
         await flow.signal({ ownerId, chatId, name: MESSENGER_HANDOFF_EVENT, data: { channel }, wakeAgent: false });
         tails.set(chatId, null);
-        await (await serverOfChat(chatId)).service.deliverNotices({
+        const delivery = await (await serverOfChat(chatId)).service.deliverNotices({
           ownerId,
           chatId,
           notices: [{ kind: "app", name: APP_EVENT_NOTICE, title: handoffNotice(channel) }],
@@ -658,6 +665,8 @@ export function createPreviewEndpoint(options: PreviewEndpointOptions): PreviewE
           awaitAnswer: true,
           deliveryKey: `handoff:${chatId}`,
         });
+        // Чат занят ходом или исчез: сообщение не записано, и «перешёл» без продолжения остался бы навсегда
+        if (delivery.status !== "delivered") throw new Error("Консультант сейчас занят — нажмите кнопку ещё раз");
       } catch (error) {
         // Продолжение не случилось — кнопки снова на месте, повторное нажатие доведёт его
         await db.update(previewConversations).set({ messengerChannel: null }).where(eq(previewConversations.chatId, chatId));

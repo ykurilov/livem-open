@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { eq } from "drizzle-orm";
 import { loadCurrentBranch, type AnswerEditedInput, type ChatStorage, type ModelCatalog, type ModelChoice, type StoredMessage } from "@ykurilov/agent-chat-core";
 import { judgeExchange, type JudgeExchangeInput, type JudgeExchangeResult } from "@ykurilov/agent-chat-flows";
 import type { AgentFlow } from "@ykurilov/agent-chat-flows/format";
@@ -12,6 +11,7 @@ import { getLeadMagnet, setTestClient, type LeadMagnet, type LeadMagnetSettings 
 import { previewOwnerId } from "../platform/cabinet-owner";
 import type { Database } from "../platform/db";
 import { withDirectModel } from "../platform/direct-model";
+import { decodePathSegment } from "../platform/path-segment";
 import { CLIENT_LEFT_CLOSURE, clientCardBlock, clientInstructions, clientTools, clientTopic } from "./client-agent";
 import { ROLE_SWAP_BASE_PATH } from "./base-path";
 import { inventClientCard } from "./client-card";
@@ -26,12 +26,12 @@ import {
   reviewOf,
   setReview,
   touchReview,
-  startConversation,
+  startConversationUndoably,
   type RoleSwapConversation,
 } from "./conversations";
 import { roleSwapReviewItems } from "./review-items";
 import { judgeTranscript, stageBefore, stageTitle } from "./stages";
-import { roleSwapConversations, type RoleSwapAnswerMark, type RoleSwapFinishedReason, type RoleSwapReview, type RoleSwapStatus } from "./schema";
+import { type RoleSwapAnswerMark, type RoleSwapFinishedReason, type RoleSwapReview, type RoleSwapStatus } from "./schema";
 
 export { ROLE_SWAP_BASE_PATH };
 
@@ -104,7 +104,9 @@ export function createRoleSwapEndpoint(options: RoleSwapEndpointOptions): RoleSw
     const user = await options.resolveUser(request);
     if (!user) return null;
     const [chatId] = new URL(request.url).pathname.slice(ROLE_SWAP_BASE_PATH.length + 1).split("/");
-    return chatId && chatId !== "models" && chatId !== "attachments" ? { id: await ownerOf(decodeURIComponent(chatId)) } : user;
+    // Битый `%` — не чат: дальше его отвергнет `fetch` ответом 404
+    const decoded = chatId ? decodePathSegment(chatId) : null;
+    return decoded && decoded !== "models" && decoded !== "attachments" ? { id: await ownerOf(decoded) } : user;
   };
 
   async function leadOfChat(chatId: string) {
@@ -218,7 +220,9 @@ export function createRoleSwapEndpoint(options: RoleSwapEndpointOptions): RoleSw
     const method = request.method.toUpperCase();
     if (method === "GET" && segments.length === 2) return Response.json({ edited: await corrections.editedAnswers(lead, chatId) });
     if (method === "DELETE" && segments.length === 3) {
-      const result = await corrections.remove(lead, chatId, decodeURIComponent(segments[2]!));
+      const correctionId = decodePathSegment(segments[2]!);
+      if (correctionId === null) return notFound();
+      const result = await corrections.remove(lead, chatId, correctionId);
       if (result === "removed") return new Response(null, { status: 204 });
       if (result === "not_found") return notFound();
       const message = result === "resolved" ? "Эту правку конструктор уже разобрал, убрать её нельзя." : "Дождитесь ответа клиента и попробуйте ещё раз.";
@@ -245,13 +249,15 @@ export function createRoleSwapEndpoint(options: RoleSwapEndpointOptions): RoleSw
     const ownerId = previewOwnerId(chatId);
     await chatStorage.createChat({ id: chatId, ownerId, ...choice });
     let stream: Awaited<ReturnType<typeof server.service.sendMessage>>;
+    let undoStart: (() => Promise<void>) | undefined;
     try {
-      await startConversation(db, { chatId, leadMagnetId, clientBrief, clientCard, topic: clientTopic(lead.draft) });
+      ({ undo: undoStart } = await startConversationUndoably(db, { chatId, leadMagnetId, clientBrief, clientCard, topic: clientTopic(lead.draft) }));
       // Живой клиент тоже первым получает это сообщение; ответ клиента идёт обычным ходом, экран подхватит его из ленты
       stream = await server.service.sendMessage(ownerId, chatId, { id: randomUUID(), role: "user", parts: [{ type: "text", text: firstMessage }] });
     } catch (error) {
-      // Разговор, где клиент так и не получил первое сообщение, не остаётся текущим: эксперт снова видит экран старта
-      await db.delete(roleSwapConversations).where(eq(roleSwapConversations.chatId, chatId)).catch(() => {});
+      // Разговор, где клиент так и не получил первое сообщение, не остаётся текущим, а прежний возвращается: неудачный
+      // старт не прячет то, что у эксперта уже было. Сам старт не записался — откатывать нечего
+      await undoStart?.().catch(() => {});
       await chatStorage.deleteChat(chatId).catch(() => {});
       throw error;
     }
@@ -323,7 +329,8 @@ export function createRoleSwapEndpoint(options: RoleSwapEndpointOptions): RoleSw
       // Вход — первым: без него ни записей, ни ответов о состоянии разговора
       if (!(await options.resolveUser(request))) return Response.json({ error: "unauthenticated" }, { status: 401 });
       const segments = new URL(request.url).pathname.slice(ROLE_SWAP_BASE_PATH.length + 1).split("/");
-      const chatId = segments[0] ? decodeURIComponent(segments[0]) : "";
+      const chatId = segments[0] ? decodePathSegment(segments[0]) : "";
+      if (chatId === null) return notFound();
       // Без чата — только меню моделей и настройки вложений: свой чат здесь заводит только старт
       if (chatId === "models" || chatId === "attachments") return server.handler.fetch(request);
       if (!chatId) return notFound();

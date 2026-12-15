@@ -372,12 +372,16 @@ export function createBotService(deps: BotServiceDependencies): BotService {
   ): Promise<ConnectBotResult> {
     const adapter = adapters[existing.channel];
     if (!adapter) return { ok: false, error: "Подключение этого мессенджера ещё не готово" };
+    // Мессенджер при подключении сам стучится на наш адрес (ВК — с подтверждением адреса), а вебхук удалённого бота отклоняет:
+    // на время подключения бот снова «живой», при неудаче возвращаем удалённым
+    if (existing.deletedAt) await db.update(bots).set({ deletedAt: null }).where(eq(bots.id, existing.id));
     try {
       await adapter.connect(
         { ...toBotCredentials(existing, cipher), token, username: identity.username },
         webhookUrl(existing.channel, existing.id),
       );
     } catch (error) {
+      if (existing.deletedAt) await db.update(bots).set({ deletedAt: existing.deletedAt }).where(eq(bots.id, existing.id));
       return { ok: false, error: `Не удалось настроить приём сообщений: ${messageOf(error)}` };
     }
     const [updated] = await db
@@ -389,6 +393,8 @@ export function createBotService(deps: BotServiceDependencies): BotService {
         canSendPhotos: identity.canSendPhotos ?? true,
         status: "ok",
         statusError: null,
+        failureKind: null,
+        checkFailures: 0,
         deletedAt: null,
       })
       .where(eq(bots.id, existing.id))

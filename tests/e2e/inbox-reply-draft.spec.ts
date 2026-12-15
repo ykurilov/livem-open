@@ -94,6 +94,19 @@ test("черновик ответа свой у каждого собеседн�
   await expect(page.getByLabel("Ваш ответ")).toHaveValue("");
 });
 
+test("ключ повтора ответа переживает обновление страницы вместе с черновиком: тот же текст не уйдёт клиенту второй раз", async ({ page }) => {
+  const [person] = await seedThreads((tag) => [`Дана ${tag}`]);
+  await page.goto(`/inbox?person=${person!.id}`);
+  await page.getByLabel("Ваш ответ").fill("Ответ, подтверждение которого потерялось");
+  const requestId = page.locator('input[name="requestId"]');
+  const before = await requestId.inputValue();
+  expect(before).not.toBe("");
+
+  await page.reload();
+  await expect(page.getByLabel("Ваш ответ")).toHaveValue("Ответ, подтверждение которого потерялось");
+  await expect(requestId).toHaveValue(before);
+});
+
 test("успех ответа не стирает то, что эксперт начал печатать, пока ответ уходил", async ({ page }) => {
   const [person] = await seedThreads((tag) => [`Вера ${tag}`]);
   // Ответ держится в пути, пока тест не отпустит: за это время эксперт пишет следующий
@@ -163,6 +176,36 @@ test("новое сообщение появляется во «Входящих
   // Ответ начат до нового вопроса: вопрос, пришедший за это время, ждёт своего ответа
   await page.getByRole("button", { name: "Отправить" }).click();
   await expect(page.getByTestId("inbox-messages")).toContainText("Пишу ответ");
+  await page.goto("/inbox");
+  await expect(page.getByRole("navigation", { name: "Неотвеченные" }).getByRole("link", { name: new RegExp(person!.displayName!) })).toBeVisible();
+});
+
+test("восстановленный черновик не закрывает вопрос, пришедший после возвращения на страницу", async ({ page }) => {
+  test.setTimeout(90_000);
+  const [person] = await seedThreads((tag) => [`Ева ${tag}`]);
+  await page.goto(`/inbox?person=${person!.id}`);
+  await page.getByLabel("Ваш ответ").fill("Черновик, не отправленный сразу");
+  await page.reload();
+  const field = page.getByLabel("Ваш ответ");
+  await expect(field).toHaveValue("Черновик, не отправленный сразу");
+
+  const at = new Date();
+  await connection.db.insert(inboundMessages).values({
+    botId: person!.botId,
+    kind: "message",
+    dedupeKey: `draft:restored:${person!.id}`,
+    externalUserId: person!.externalUserId,
+    text: `Новый вопрос от ${person!.displayName}`,
+    personId: person!.id,
+    route: "inbox",
+    receivedAt: at,
+    processedAt: at,
+  });
+  await expect(page.getByTestId("inbox-messages")).toContainText(`Новый вопрос от ${person!.displayName}`, { timeout: 40_000 });
+
+  // Эксперт отправляет черновик, не правя его: ответ уходит на прежний вопрос, новый остаётся ждать
+  await page.getByRole("button", { name: "Отправить" }).click();
+  await expect(page.getByTestId("inbox-messages")).toContainText("Черновик, не отправленный сразу");
   await page.goto("/inbox");
   await expect(page.getByRole("navigation", { name: "Неотвеченные" }).getByRole("link", { name: new RegExp(person!.displayName!) })).toBeVisible();
 });

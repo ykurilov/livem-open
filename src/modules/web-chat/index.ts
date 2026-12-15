@@ -8,6 +8,7 @@ export {
   MESSAGE_MAX_LENGTH,
   MESSAGES_PER_DAY,
   MESSAGES_PER_MINUTE,
+  RESUME_CODE_REUSE_MS,
   openWebChat,
   readWebChat,
   SEEN_WRITE_GAP_MS,
@@ -21,6 +22,7 @@ export {
   webChatPhotosAccepted,
   webChatResumeCode,
   webChatElsewhere,
+  webChatOtherChat,
   webChatTitle,
   webChatVoiceInput,
   webChatVoicePayer,
@@ -31,7 +33,18 @@ export { createWebPushSender, isWebPushEndpoint, NOTIFICATION_PARAM, PAGE_OPEN_W
 export { webChatImageResponse } from "./image";
 export { webChatOpenedAnswer, webChatSendAnswer, type WebChatAnswer } from "./answers";
 export { readSentMessage, type SentMessage } from "./sent-message";
+export { webChatRequestRefusal } from "./same-site";
 export type { PushVisitor, WebPushSubscription } from "./push";
 export { createWebPushSenderFromEnv, webPushPublicKey } from "./push-from-env";
-export { messagesPerAddress, newVisitorsPerAddress, pagesPerAddress, sessionsPerAddress, takeWebChatLimit, type WebChatLimit } from "./limits";
+export {
+  messagesPerAddress,
+  messagesPerKey,
+  newVisitorsPerAddress,
+  newVisitorsPerKey,
+  pagesPerAddress,
+  sessionsPerAddress,
+  sessionsPerKey,
+  takeWebChatLimit,
+  type WebChatLimit,
+} from "./limits";
 export { webChatLimits, webChatTokens, webChatVisitors } from "./schema";

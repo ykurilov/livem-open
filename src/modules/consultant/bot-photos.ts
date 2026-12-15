@@ -1,5 +1,6 @@
 import { eq } from "drizzle-orm";
 import { bots } from "../channels/schema";
+import { personIdOfOwner } from "../flows/people";
 import { people } from "../people/schema";
 import type { Database } from "../platform/db";
 import { isUuid } from "../platform/uuid";
@@ -17,6 +18,6 @@ export async function botSendsNoPhotos(db: Database, ownerId: string): Promise<b
     .select({ canSendPhotos: bots.canSendPhotos })
     .from(people)
     .innerJoin(bots, eq(bots.id, people.botId))
-    .where(eq(people.id, ownerId));
+    .where(eq(people.id, await personIdOfOwner(db, ownerId)));
   return row?.canSendPhotos === false;
 }

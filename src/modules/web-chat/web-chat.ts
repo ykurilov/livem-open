@@ -1,17 +1,21 @@
 import { createHash, randomBytes } from "node:crypto";
-import { and, count, desc, eq, gt, gte, inArray, isNull, max, ne, sql, type SQL } from "drizzle-orm";
+import { unlink } from "node:fs/promises";
+import { join } from "node:path";
+import { and, count, desc, eq, gt, gte, inArray, isNotNull, isNull, max, ne, or, sql, type SQL } from "drizzle-orm";
 import { embedUrl, parseVideoUrl } from "@ykurilov/agent-chat-videos";
 import type { ChannelAdapters, ChannelEvent } from "../channels/channel";
-import { handedOffPerson, handoffStateForVisitor, type WebChatHandoffState } from "../messenger-handoff/handoff";
+import { handedOffPerson, handoffStateForVisitor, lastTakenHandoffId, type WebChatHandoffState } from "../messenger-handoff/handoff";
 
 export type { WebChatHandoffState };
 import { bots, outboundMessages } from "../channels/schema";
-import { returnGoesToInbox } from "../conversations/program-return";
+import { continuableOfLeadMagnet, conversationGoesOn, snapshotContinues } from "../conversations/after-end";
+import { programEnded, restartsAfterProgram, returnGoesToInbox } from "../conversations/program-return";
 import { publishedByCode } from "../conversations/router";
 import { loadWithoutCodeHistory, whoWritesWithoutCode } from "../conversations/returning";
 import { chatOwnerOf, inboundMessages, passages } from "../conversations/schema";
 import { acceptChannelEvents } from "../conversations/webhook";
-import { afterStartOver, startConversationsOver } from "../conversations/start-over";
+import { passagesAfterStartOver, startConversationsOver } from "../conversations/start-over";
+import { getVersion } from "../lead-magnets";
 import { findEntryLinkByCode } from "../lead-magnets/links";
 import { entryLinks, leadMagnets, leadMagnetVersions } from "../lead-magnets/schema";
 import { parseLabeledStartPayload } from "../lead-magnets/start-payload";
@@ -27,7 +31,7 @@ import { isValidTimeZone } from "../program/calendar";
 import type { ShownVideoLink } from "../videos/shown-video";
 import { messagesPerAddress, newVisitorsPerAddress, sessionsPerAddress, takeWebChatLimit } from "./limits";
 import type { WebPushSubscription } from "./push";
-import { webChatTokens, webChatVisitors } from "./schema";
+import { webChatOutboundVisitors, webChatTokens, webChatVisitors } from "./schema";
 
 export const MESSAGE_MAX_LENGTH = 2000;
 export const MESSAGES_PER_MINUTE = 20;
@@ -42,6 +46,8 @@ const MIN_MESSAGE_GAP_MS = 1000;
 const CODE_MAX_LENGTH = 200;
 const CLIENT_ID_MAX_LENGTH = 100;
 const SECRET_MAX_LENGTH = 200;
+/** Сколько код входа ещё действует после первого использования: повтор, если ответ первого запуска потерялся. */
+export const RESUME_CODE_REUSE_MS = 10 * 60_000;
 
 /**
  * Имя посетителя в «Людях», пока консультант не узнал настоящее: с началом id, чтобы гостей можно было различить.
@@ -159,7 +165,7 @@ export async function webChatResumeCode(db: DatabaseExecutor, cipher: TokenCiphe
   const code = randomBytes(24).toString("base64url");
   const [saved] = await db
     .update(webChatVisitors)
-    .set({ resumeCodeHash: hashToken(code), resumeCodeEncrypted: cipher.encrypt(code) })
+    .set({ resumeCodeHash: hashToken(code), resumeCodeEncrypted: cipher.encrypt(code), resumeCodeUsedAt: null })
     .where(and(eq(webChatVisitors.id, visitor.id), isNull(webChatVisitors.resumeCodeEncrypted)))
     .returning({ id: webChatVisitors.id });
   if (saved) return code;
@@ -169,16 +175,21 @@ export async function webChatResumeCode(db: DatabaseExecutor, cipher: TokenCiphe
 }
 
 /**
- * Использовать код входа: посетитель — его владелец. Код помечается использованным, но действует, пока манифест не выдал
- * новый: ответ первого запуска мог потеряться по дороге, и повтор не должен заводить нового посетителя. Код неизвестен
- * или погас — `null`.
+ * Использовать код входа: посетитель — его владелец. Код помечается использованным, но действует ещё
+ * `RESUME_CODE_REUSE_MS` или пока манифест не выдал новый: ответ первого запуска мог потеряться по дороге, и повтор не
+ * должен заводить нового посетителя. Код неизвестен или погас — `null`.
  */
-async function takeResumeCode(db: DatabaseExecutor, code: string): Promise<WebChatVisitor | null> {
+async function takeResumeCode(db: DatabaseExecutor, code: string, now: Date): Promise<WebChatVisitor | null> {
   if (code.length > SECRET_MAX_LENGTH) return null;
   const [visitor] = await db
     .update(webChatVisitors)
-    .set({ resumeCodeEncrypted: null })
-    .where(eq(webChatVisitors.resumeCodeHash, hashToken(code)))
+    .set({ resumeCodeEncrypted: null, resumeCodeUsedAt: sql`coalesce(${webChatVisitors.resumeCodeUsedAt}, ${now.toISOString()}::timestamptz)` })
+    .where(
+      and(
+        eq(webChatVisitors.resumeCodeHash, hashToken(code)),
+        or(isNull(webChatVisitors.resumeCodeUsedAt), gt(webChatVisitors.resumeCodeUsedAt, new Date(now.getTime() - RESUME_CODE_REUSE_MS))),
+      ),
+    )
     .returning();
   return visitor ?? null;
 }
@@ -188,7 +199,8 @@ async function takeResumeCode(db: DatabaseExecutor, code: string): Promise<WebCh
  * с экрана «Домой»), иначе новый; в двух последних случаях — новый токен (`issued`).
  * Событие «старт с кодом», как `/start <код>` в Telegram, — когда разговора этого лидмагнита ещё не было или сейчас идёт
  * разговор другого: человек перешёл по другой ссылке. Открыть страницу здесь — ещё и нажать на уведомление или значок
- * на экране «Домой», поэтому законченный разговор этого лидмагнита заново не начинается: человек возвращается к переписке.
+ * на экране «Домой» (`fromNotification`, `fromHomeScreen`), поэтому законченный разговор этого лидмагнита заново не
+ * начинается: человек возвращается к переписке.
  * Повтор открытия при том же положении дел второго события не создаёт.
  * Лидмагнит сняли с публикации — свой посетитель, у которого был этот разговор, открывает переписку (без нового начала),
  * остальным чата нет.
@@ -197,7 +209,17 @@ async function takeResumeCode(db: DatabaseExecutor, code: string): Promise<WebCh
  */
 export async function openWebChat(
   deps: WebChatDependencies,
-  input: { token: string | null | undefined; resume?: string | null; code: string; address: string; timeZone?: string | null },
+  input: {
+    token: string | null | undefined;
+    resume?: string | null;
+    code: string;
+    address: string;
+    timeZone?: string | null;
+    /** Страницу открыли нажатием на уведомление: человек читает новое сообщение, а не переходит по ссылке. */
+    fromNotification?: boolean;
+    /** Страницу открыли значком на экране «Домой»: человек возвращается к переписке, а не переходит по ссылке. */
+    fromHomeScreen?: boolean;
+  },
 ): Promise<WebChatOpened> {
   const now = deps.clock.now();
   if (!(await takeWebChatLimit(deps.db, now, sessionsPerAddress(input.address))))
@@ -209,7 +231,7 @@ export async function openWebChat(
   let visitor = await findWebChatVisitor(deps.db, input.token);
   let issuedToken: string | null = null;
   if (!visitor && input.resume) {
-    visitor = await takeResumeCode(deps.db, input.resume);
+    visitor = await takeResumeCode(deps.db, input.resume, now);
     if (visitor) issuedToken = await issueToken(deps.db, visitor.id);
   }
   if (!target) {
@@ -239,17 +261,26 @@ export async function openWebChat(
   const continuing = person ? await continuingChat(deps.db, person, now) : null;
   const otherContinues = continuing !== null && continuing.leadMagnetId !== target.leadMagnetId;
   const token = issuedToken ?? input.token ?? "";
-  // Программа этого лидмагнита закончилась, продолжается другой разговор: заново не начнётся, писать сюда нельзя — чат закончен
-  const elsewhere = otherContinues ? await webChatElsewhere(deps.db, code, visitor, now) : null;
+  // Программа этого лидмагнита закончилась, продолжается другой разговор: заново не начнётся, писать сюда нельзя — чат закончен.
+  // Значок и уведомление ссылкой не считаются: законченная программа по ним заново не начинается и не закрывает идущий разговор
+  const returning = Boolean(input.fromNotification || input.fromHomeScreen) && programFinished(history);
+  const elsewhere = otherContinues ? await webChatElsewhere(deps.db, code, visitor, now, { linkRestarts: !returning }) : null;
   if (elsewhere) return { kind: "closed", token, issued: issuedToken !== null, ...elsewhere };
   if (visitor.lastCode !== code) await deps.db.update(webChatVisitors).set({ lastCode: code }).where(eq(webChatVisitors.id, visitor.id));
+  // Этот разговор продолжается после конца, а сообщение без кода ушло бы не в него: старт с кодом возвращает в него
+  const resumesHere = person && continuing?.leadMagnetId !== target.leadMagnetId ? await resumesAfterEnd(deps.db, person, target) : false;
+  // Программа этого лидмагнита закончилась, а он велит начинать заново: открыть ссылку — как `/start <код>` в мессенджере.
+  // Нажатие на уведомление или значок на экране «Домой» — не ссылка: человек читает ответ эксперта, рассылку, переписку
+  const restarts = person && history && !input.fromNotification && !input.fromHomeScreen ? await restartsAfterEnd(deps.db, person, target, history) : false;
   // Продолжается другой разговор (идёт или брошен недавно) — сообщение отсюда ушло бы в него: этот начинается, как по ссылке
-  if ((!history?.hadThis || otherContinues) && !inMessenger) {
-    // Новое положение дел (другой разговор начался, сброс) — новое событие; то же самое — повтор отсекается
-    const latest = history?.latest;
+  if ((!history?.hadThis || otherContinues || resumesHere || restarts) && !inMessenger) {
+    // Новое положение дел (другой разговор начался или вернулся после конца, сброс) — новое событие; то же самое — повтор отсекается
+    // Записи нет, а переход был — бот мессенджера удалён: старт новой записи не совпадает с самым первым
+    const latest = history?.latest?.id ?? (person ? null : await lastTakenHandoffId(deps.db, visitor.id)) ?? "none";
+    const since = continuing ? `${latest}:${continuing.passageId}:${continuing.since?.getTime() ?? 0}` : latest;
     const start: ChannelEvent = {
       type: "message",
-      dedupeKey: `web-start:${visitor.id}:${target.leadMagnetId}:${latest?.id ?? "none"}:${person?.conversationsResetAt?.getTime() ?? 0}`,
+      dedupeKey: `web-start:${visitor.id}:${target.leadMagnetId}:${since}:${person?.conversationsResetAt?.getTime() ?? 0}`,
       userId: visitor.id,
       userName: webVisitorName(visitor.id),
       text: `/start ${code}`,
@@ -298,17 +329,47 @@ async function rememberBrowserTimeZone(db: DatabaseExecutor, botId: string, visi
     .onConflictDoUpdate({ target: [people.botId, people.externalUserId], set: { timeZone: sql`coalesce(${people.timeZone}, excluded.time_zone)` } });
 }
 
-/** Разговоры человека после «Начать заново»: был ли этот лидмагнит, какой начался последним. */
+type PassageHistory = Awaited<ReturnType<typeof passageHistory>>;
+
+/** Разговоры человека после «Начать заново»: был ли этот лидмагнит, какой начался последним — всего и этого лидмагнита. */
 async function passageHistory(db: DatabaseExecutor, person: NonNullable<Awaited<ReturnType<typeof findPerson>>>, leadMagnetId: string) {
   const rows = await db
     .select({ id: passages.id, leadMagnetId: passages.leadMagnetId, status: passages.status })
     .from(passages)
-    .where(afterStartOver(passages.startedAt, person.conversationsResetAt, eq(passages.personId, person.id)))
+    .where(passagesAfterStartOver(person.conversationsResetAt, eq(passages.personId, person.id)))
     .orderBy(desc(passages.startedAt));
   return {
     hadThis: rows.some((row) => row.leadMagnetId === leadMagnetId),
     latest: rows[0] ?? null,
+    latestOfThis: rows.find((row) => row.leadMagnetId === leadMagnetId) ?? null,
   };
+}
+
+/** Последний разговор этого лидмагнита закончился, а опубликованный велит продолжать его («Агент продолжит разговор»). */
+async function resumesAfterEnd(
+  db: DatabaseExecutor,
+  person: Pick<typeof people.$inferSelect, "id" | "conversationsResetAt">,
+  target: { leadMagnetId: string; snapshotId: string },
+): Promise<boolean> {
+  if (!snapshotContinues((await getVersion(db, target.snapshotId))?.settings)) return false;
+  return (await continuableOfLeadMagnet(db, person, target.leadMagnetId)) !== null;
+}
+
+/** Последний разговор этого лидмагнита закончился вместе с программой (не брошен переходом на другой). */
+function programFinished(history: PassageHistory | null): boolean {
+  const status = history?.latestOfThis?.status;
+  return status === "completed" || status === "term_ended" || status === "blocked";
+}
+
+/** Последний разговор этого лидмагнита закончился вместе с программой, а опубликованный велит начать заново. */
+async function restartsAfterEnd(
+  db: DatabaseExecutor,
+  person: Pick<typeof people.$inferSelect, "id" | "conversationsResetAt">,
+  target: { leadMagnetId: string; snapshotId: string },
+  history: PassageHistory,
+): Promise<boolean> {
+  if (!programFinished(history)) return false;
+  return (await restartsAfterProgram(db, target.snapshotId)) && (await programEnded(db, person, target.leadMagnetId));
 }
 
 /**
@@ -332,7 +393,7 @@ export async function sendWebChatMessage(
   if (await webChatMessengerHandoff(deps.db, deps.adapters, visitor, input.code ?? visitor.lastCode ?? ""))
     return { ok: false, reason: "messenger", error: "Разговор продолжается в мессенджере: нажмите кнопку под сообщениями" };
   const now = deps.clock.now();
-  const current = input.code ? await otherContinuingChat(deps.db, visitor, input.code, now) : null;
+  const current = input.code ? await otherChatForSend(deps.db, visitor, input.code, now) : null;
   if (current) return { ok: false, reason: "other_chat", error: `Сейчас у вас идёт разговор «${current.title}»`, current };
 
   const bot = await ensureWebChatBot(deps.db, deps.cipher);
@@ -376,9 +437,17 @@ export async function sendWebChatMessage(
     text,
     ...(photoRef && { attachment: "image" as const, imageRef: photoRef }),
   };
-  if ((await acceptChannelEvents(deps, bot.id, [event], { receivedAt: now })) === "retry")
-    return { ok: false, reason: "retry", error: "Не получилось отправить: попробуйте ещё раз" };
-  return { ok: true, item: await sentPersonItem(deps.db, dedupeKey) };
+  const accepted = await acceptChannelEvents(deps, bot.id, [event], { receivedAt: now });
+  const item = accepted === "retry" ? null : await sentPersonItem(deps.db, dedupeKey);
+  // Фото пишется до приёма: не принято или принят параллельный повтор со своим фото — файл никому не нужен
+  if (photoRef && !(await usesPhoto(deps.db, dedupeKey, photoRef))) await unlink(join(deps.uploadsDir ?? uploadsDir(), photoRef)).catch(() => undefined);
+  if (accepted === "retry") return { ok: false, reason: "retry", error: "Не получилось отправить: попробуйте ещё раз" };
+  return { ok: true, item };
+}
+
+async function usesPhoto(db: DatabaseExecutor, dedupeKey: string, photoRef: string): Promise<boolean> {
+  const [row] = await db.select({ imageRef: inboundMessages.imageRef }).from(inboundMessages).where(eq(inboundMessages.dedupeKey, dedupeKey));
+  return row?.imageRef === photoRef;
 }
 
 /**
@@ -397,11 +466,45 @@ async function otherContinuingChat(
   return continuing && continuing.leadMagnetId !== leadMagnetId ? continuing.current : null;
 }
 
-type ContinuingChat = { leadMagnetId: string; current: WebChatElsewhere["current"] };
+/**
+ * Куда уйдёт сообщение вкладки `code`, если оно не её: идущий разговор другого лидмагнита или старт другого лидмагнита,
+ * который очередь ещё не разобрала (идущим ещё считается прежний, а сообщение без кода после разбора ушло бы в новый).
+ * Старт самой этой вкладки ещё не разобран — `null`: сообщение встанет в очередь после него и пойдёт в её лидмагнит.
+ */
+async function otherChatForSend(db: DatabaseExecutor, visitor: WebChatVisitor, code: string, now: Date): Promise<WebChatElsewhere["current"] | null> {
+  const leadMagnetId = await webChatLeadMagnetId(db, code);
+  const starts = await db
+    .select({ startCode: inboundMessages.startCode })
+    .from(inboundMessages)
+    .where(
+      and(
+        inArray(inboundMessages.botId, webBotIds(db)),
+        eq(inboundMessages.externalUserId, visitor.id),
+        isNotNull(inboundMessages.startCode),
+        isNull(inboundMessages.processedAt),
+      ),
+    );
+  const startingIds: string[] = [];
+  for (const { startCode } of starts) {
+    const startingId = startCode ? await webChatLeadMagnetId(db, startCode) : null;
+    if (startingId) startingIds.push(startingId);
+  }
+  if (leadMagnetId && startingIds.includes(leadMagnetId)) return null;
+  const continuing = await otherContinuingChat(db, visitor, code, now);
+  if (continuing) return continuing;
+  for (const startingId of startingIds) {
+    const [link] = await db.select({ code: entryLinks.code }).from(entryLinks).where(and(eq(entryLinks.leadMagnetId, startingId), isNull(entryLinks.label)));
+    if (link) return { code: link.code, title: await leadMagnetTitle(db, startingId) };
+  }
+  return null;
+}
+
+/** `since` — с какого момента он продолжается: последнее сообщение человека или возврат в него после конца. */
+type ContinuingChat = { passageId: string; leadMagnetId: string; since: Date | null; current: WebChatElsewhere["current"] };
 
 /**
  * Разговор, который продолжит сообщение без кода: идущий, а нет его — брошенный недавно (разбор входящих откроет его
- * заново, `whoWritesWithoutCode`). Лидмагнит и адрес его чата; иначе `null`.
+ * заново, `whoWritesWithoutCode`) или законченный с «Агент продолжит разговор». Лидмагнит и адрес его чата; иначе `null`.
  */
 async function continuingChat(
   db: DatabaseExecutor,
@@ -411,17 +514,25 @@ async function continuingChat(
   const active = await passageChat(db, and(eq(passages.personId, person.id), eq(passages.status, "active"))!);
   if (active) return active;
   const writer = whoWritesWithoutCode({ ...(await loadWithoutCodeHistory(db, person.id, person.conversationsResetAt)), now });
-  return writer.kind === "reopen" ? passageChat(db, eq(passages.id, writer.passageId)) : null;
+  return writer.kind === "reopen" || writer.kind === "continue" ? passageChat(db, eq(passages.id, writer.passageId)) : null;
 }
 
 async function passageChat(db: DatabaseExecutor, where: SQL): Promise<ContinuingChat | null> {
   const [row] = await db
-    .select({ leadMagnetId: passages.leadMagnetId, settings: leadMagnetVersions.settings, code: entryLinks.code })
+    .select({
+      passageId: passages.id,
+      leadMagnetId: passages.leadMagnetId,
+      since: sql<Date | null>`greatest(${passages.lastPersonMessageAt}, ${passages.returnedAfterEndAt})`.mapWith(passages.lastPersonMessageAt),
+      settings: leadMagnetVersions.settings,
+      code: entryLinks.code,
+    })
     .from(passages)
     .innerJoin(leadMagnetVersions, eq(leadMagnetVersions.id, passages.snapshotId))
     .innerJoin(entryLinks, and(eq(entryLinks.leadMagnetId, passages.leadMagnetId), isNull(entryLinks.label)))
     .where(where);
-  return row ? { leadMagnetId: row.leadMagnetId, current: { code: row.code, title: row.settings.name.trim() || "Чат" } } : null;
+  return row
+    ? { passageId: row.passageId, leadMagnetId: row.leadMagnetId, since: row.since, current: { code: row.code, title: row.settings.name.trim() || "Чат" } }
+    : null;
 }
 
 /** Принятое сообщение человека по ключу повтора; куда его отправит разбор, станет известно позже — это покажет опрос. */
@@ -484,8 +595,7 @@ export async function readWebChat(
     // Только веб-чата: после перехода в мессенджер ответы идут туда, а здесь остаётся прежняя переписка
     .where(
       and(
-        eq(outboundMessages.personId, person.id),
-        inArray(outboundMessages.botId, webBotIds(db)),
+        visitorOutbound(db, visitor.id, person.id),
         eq(outboundMessages.status, "sent"),
         since ? gte(outboundMessages.sentAt, since) : undefined,
       ),
@@ -531,7 +641,7 @@ export async function webChatImagePath(db: DatabaseExecutor, visitor: Pick<WebCh
   const [row] = await db
     .select({ imagePath: outboundMessages.imagePath })
     .from(outboundMessages)
-    .where(and(eq(outboundMessages.id, messageId), eq(outboundMessages.personId, person.id), inArray(outboundMessages.botId, webBotIds(db))));
+    .where(and(eq(outboundMessages.id, messageId), visitorOutbound(db, visitor.id, person.id)));
   if (row?.imagePath) return row.imagePath;
   // Фото, которое посетитель прислал сам
   const [inbound] = await db
@@ -589,7 +699,14 @@ export async function webChatTitle(db: DatabaseExecutor, code: string, visitor: 
  * консультанту), а лента общая и под этим названием читалась бы как чужая. Тогда — название этого чата и адрес того
  * разговора; иначе `null`.
  */
-export async function webChatElsewhere(db: DatabaseExecutor, code: string, visitor: WebChatVisitor, now: Date): Promise<WebChatElsewhere | null> {
+export async function webChatElsewhere(
+  db: DatabaseExecutor,
+  code: string,
+  visitor: WebChatVisitor,
+  now: Date,
+  /** `linkRestarts: false` — страницу открыли значком или уведомлением, а не ссылкой: заново она не начнётся. */
+  options: { linkRestarts?: boolean } = {},
+): Promise<WebChatElsewhere | null> {
   if (!code || code.length > CODE_MAX_LENGTH) return null;
   const published = await publishedByCode(db, code);
   const leadMagnetId = await webChatLeadMagnetId(db, code);
@@ -598,9 +715,45 @@ export async function webChatElsewhere(db: DatabaseExecutor, code: string, visit
   if (!title || !person) return null;
   const continuing = await continuingChat(db, person, now);
   if (!continuing || continuing.leadMagnetId === leadMagnetId) return null;
-  // Опубликованный по ссылке начинается заново, бросая текущий, — кроме законченной программы с возвратом во «Входящие»
-  if (published && !(await returnGoesToInbox(db, person, published))) return null;
+  // Опубликованный по ссылке начинается заново, бросая текущий, — кроме законченной программы с возвратом во «Входящие»;
+  // разговор, который агент продолжает после конца, ссылка возвращает
+  if (published && (await resumesAfterEnd(db, person, published))) return null;
+  if (published && options.linkRestarts !== false && !(await returnGoesToInbox(db, person, published))) return null;
   return { title, current: continuing.current };
+}
+
+/**
+ * Вкладка лидмагнита `code` открыта, а продолжается разговор другого: лента общая, и его ответы под этим названием
+ * читались бы как продолжение этого чата. Тогда — идущий разговор; `closed` — этот чат закончен (`webChatElsewhere`),
+ * иначе ссылка вернёт в него, начав заново. Старт по ссылке ещё не разобран — `null`: вкладка только что открылась.
+ */
+export async function webChatOtherChat(
+  db: DatabaseExecutor,
+  code: string,
+  visitor: WebChatVisitor,
+  now: Date,
+  /** Что страница показывает вместо поля ввода (`webChatMessengerHandoff`): пока разговор только в мессенджере, лента — его. */
+  handoff: WebChatHandoffState | null = null,
+): Promise<{ closed: boolean; current: WebChatElsewhere["current"] } | null> {
+  const [pendingStart] = await db
+    .select({ id: inboundMessages.id })
+    .from(inboundMessages)
+    .where(
+      and(
+        inArray(inboundMessages.botId, webBotIds(db)),
+        eq(inboundMessages.externalUserId, visitor.id),
+        isNotNull(inboundMessages.startCode),
+        isNull(inboundMessages.processedAt),
+      ),
+    )
+    .limit(1);
+  if (pendingStart) return null;
+  // Человек перешёл в мессенджер, а в веб-чате снова открыл другой лидмагнит (его там нет): лента уже той, новой записи
+  if (handoff && (await findPerson(db, visitor.id))?.channel !== "web") return null;
+  const elsewhere = await webChatElsewhere(db, code, visitor, now);
+  if (elsewhere) return { closed: true, current: elsewhere.current };
+  const current = await otherContinuingChat(db, visitor, code, now);
+  return current ? { closed: false, current } : null;
 }
 
 /** Разговор лидмагнита этой ссылки у посетителя был — название из снимка последнего; не было — `null`. */
@@ -641,18 +794,19 @@ async function publishedSettings(db: DatabaseExecutor, code: string) {
 
 /**
  * Кто платит за диктовку посетителя: человек и чат его последнего прохождения по лидмагниту ссылки — на них же пишется
- * переписка с консультантом. Разговора ещё нет — `null`.
+ * переписка с консультантом. Голос — только в идущий или продолженный после конца разговор, начатый после «Начать
+ * заново»; иначе (разговора нет, закончен, сброшен) — `null`.
  */
 export async function webChatVoicePayer(db: DatabaseExecutor, visitorId: string, code: string): Promise<{ ownerId: string; chatId: string } | null> {
   const [leadMagnetId, person] = await Promise.all([webChatLeadMagnetId(db, code), findPerson(db, visitorId)]);
   if (!leadMagnetId || !person) return null;
   const [passage] = await db
-    .select({ chatId: passages.chatId, personId: passages.personId, chatOwnerId: passages.chatOwnerId })
+    .select({ chatId: passages.chatId, personId: passages.personId, chatOwnerId: passages.chatOwnerId, status: passages.status, returnedAfterEndAt: passages.returnedAfterEndAt })
     .from(passages)
-    .where(and(eq(passages.personId, person.id), eq(passages.leadMagnetId, leadMagnetId)))
+    .where(passagesAfterStartOver(person.conversationsResetAt, and(eq(passages.personId, person.id), eq(passages.leadMagnetId, leadMagnetId))))
     .orderBy(desc(passages.startedAt))
     .limit(1);
-  return passage ? { ownerId: chatOwnerOf(passage), chatId: passage.chatId } : null;
+  return passage && conversationGoesOn(passage) ? { ownerId: chatOwnerOf(passage), chatId: passage.chatId } : null;
 }
 
 /** Лидмагнит ссылки — опубликован он или нет; разбор кода как у `publishedByCode`. Чужой код — `null`. */
@@ -675,6 +829,22 @@ async function leadMagnetTitle(db: DatabaseExecutor, leadMagnetId: string): Prom
 }
 
 const webBotIds = (db: DatabaseExecutor) => db.select({ id: bots.id }).from(bots).where(eq(bots.channel, "web"));
+
+/**
+ * Исходящие веб-чата, ушедшие этому посетителю: его записи человека, кроме помеченных другим браузером, и помеченные им
+ * самим (`webChatOutboundVisitors`) — и тогда, когда записи слились или он снова в веб-чате новой записью.
+ */
+function visitorOutbound(db: DatabaseExecutor, visitorId: string, personId: string): SQL {
+  const labeled = (visitor: SQL) =>
+    sql`exists (select 1 from ${webChatOutboundVisitors} where ${webChatOutboundVisitors.outboundMessageId} = ${outboundMessages.id} and ${visitor})`;
+  return and(
+    inArray(outboundMessages.botId, webBotIds(db)),
+    or(
+      and(eq(outboundMessages.personId, personId), sql`not ${labeled(sql`${webChatOutboundVisitors.visitorId} <> ${visitorId}`)}`),
+      labeled(sql`${webChatOutboundVisitors.visitorId} = ${visitorId}`),
+    ),
+  )!;
+}
 
 /** Человек посетителя: в веб-чате, а после перехода в мессенджер — та же запись, уже с аккаунтом мессенджера. */
 async function findPerson(db: DatabaseExecutor, visitorId: string) {

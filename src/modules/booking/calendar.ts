@@ -4,6 +4,7 @@ import { isValidTimeZone } from "../program/calendar";
 import type { Database, DatabaseExecutor } from "../platform/db";
 import { callBookings, callCalendar, callWindows, type CallBookingRow } from "./schema";
 import { windowOccurrences, type CallWindow } from "./slots";
+import { isCalendarDate } from "./week";
 
 export interface CallCalendarSettings {
   timeZone: string;
@@ -39,7 +40,7 @@ const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
 const windowInputSchema = z
   .object({
     id: z.string().uuid().optional(),
-    date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Дата окна — в виде ГГГГ-ММ-ДД").refine((date) => !Number.isNaN(Date.parse(`${date}T00:00:00Z`)), "Нет такой даты"),
+    date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Дата окна — в виде ГГГГ-ММ-ДД").refine(isCalendarDate, "Нет такой даты"),
     startTime: z.string().regex(TIME, "Начало окна — в виде ЧЧ:ММ"),
     endTime: z.string().regex(TIME, "Конец окна — в виде ЧЧ:ММ"),
     weekly: z.boolean(),

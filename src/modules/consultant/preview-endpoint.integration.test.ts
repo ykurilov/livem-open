@@ -1280,6 +1280,24 @@ describe("переход в мессенджер в «Проверке»", () =>
     expect(calls).toHaveLength(1);
     expect((await endpoint.status(lead.id))?.messengerHandoff).toMatchObject({ state: "taken", channel: "telegram" });
   });
+
+  it("чат не принял сообщение о переходе (занят или исчез) — нажатие не остаётся «перешёл» навсегда, кнопки на месте", async () => {
+    const chatId = await offer();
+    calls.length = 0;
+    const signal = endpoint.flow.signal;
+    endpoint.flow.signal = async (input) => {
+      await signal(input);
+      await chatStorage.deleteChat(chatId);
+    };
+    try {
+      await expect(endpoint.takeMessengerHandoff(lead.id, "telegram")).rejects.toThrow();
+    } finally {
+      endpoint.flow.signal = signal;
+    }
+    // Канал снят: нажатие можно повторить (чат исчез, поэтому читаем запись напрямую, не статус)
+    expect((await readPreviewConversation(database.db, chatId))?.messengerChannel).toBeNull();
+    expect(calls).toHaveLength(0);
+  });
 });
 
 describe("правка в «Проверке» возвращает разговор к месту правки", () => {

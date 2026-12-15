@@ -1,6 +1,7 @@
 import type { ChatStorage, ModelCatalog, SpendingLimits } from "@ykurilov/agent-chat-core";
 import { createSpendingLimits } from "@ykurilov/agent-chat-limits";
 import { and, eq, isNotNull } from "drizzle-orm";
+import { conversationGoesOnSql } from "../conversations/after-end";
 import { passages } from "../conversations/schema";
 import type { Clock } from "../platform/clock";
 import type { Database } from "../platform/db";
@@ -61,7 +62,7 @@ export async function resumeDailyLimitedPassages(deps: { db: Database; queue: Jo
   const postponed = await deps.db
     .select({ id: passages.id })
     .from(passages)
-    .where(and(isNotNull(passages.dailyLimitPausedAt), eq(passages.status, "active")));
+    .where(and(isNotNull(passages.dailyLimitPausedAt), conversationGoesOnSql()));
   for (const { id } of postponed) {
     await deps.queue.enqueue("inbound-turn", { passageId: id }, { singletonKey: id });
     await deps.db.update(passages).set({ dailyLimitPausedAt: null }).where(eq(passages.id, id));

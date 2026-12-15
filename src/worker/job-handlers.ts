@@ -12,7 +12,7 @@ import { createTokenCipher } from "@/modules/platform/crypto";
 import type { DatabaseConnection } from "@/modules/platform/db";
 import { optionalEnv, requireEnv } from "@/modules/platform/env";
 import type { AppQueue } from "@/modules/platform/queue";
-import { senlerApiFromEnv, subscribeToSenler } from "@/modules/senler";
+import { senlerApiFromEnv, subscribeToSenler, sweepSenlerSubscriptions } from "@/modules/senler";
 import { BUDGET_CHECK_CRON } from "@/modules/spending";
 import { createWebPushSenderFromEnv, queuedWebChatNotifier } from "@/modules/web-chat";
 
@@ -104,6 +104,7 @@ export async function registerJobHandlers({ queue, connection }: JobHandlerConte
   await queue.work("stuck-sweep", async () => {
     await dialog.sweepStuck();
     await mailing.sweep();
+    await sweepSenlerSubscriptions({ db, queue, clock: systemClock });
   });
   await queue.schedule("stuck-sweep", STUCK_SWEEP_CRON);
   await queue.work("budget-check", async () => void (await dialog.checkBudget()));

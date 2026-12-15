@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createTestDatabase, type TestDatabase } from "../../../tests/integration/db-helper";
-import { bookCall, cancelCall, cancelBookingByExpert, currentBookingOf, freeCallTimes, listCallBookings, rescheduleCall, type CallParty } from "./bookings";
+import { bookCall, cancelCall, cancelBookingByExpert, currentBookingOf, freeCallTimes, futureBookingsOf, listCallBookings, rescheduleCall, type CallParty } from "./bookings";
+import { createLeadMagnet } from "../lead-magnets";
+import { readCallCalendarWeek } from "./cabinet";
 import { deleteCallWindow, saveCallWindow, updateCallCalendar } from "./calendar";
 
 let database: TestDatabase;
@@ -36,6 +38,36 @@ describe("запись на созвон", () => {
       "2026-11-20T08:00:00.000Z",
       "2026-11-20T08:30:00.000Z",
     ]);
+  });
+
+  it("свободное время с даты за пределами четырёх недель: окно считается от этой даты", async () => {
+    // каждый пятничный день 10:00–11:00; через пять недель от «сейчас» — пятница, 25 декабря
+    const weekly = await saveCallWindow(database.db, { date: "2026-11-20", startTime: "10:00", endTime: "11:00", weekly: true }, { now, confirm: false });
+    if (!weekly.ok) throw new Error("Окно не сохранилось");
+    expect((await freeCallTimes(database.db, { now })).slots.some((slot) => slot.startsAt.toISOString().startsWith("2026-12-25"))).toBe(false);
+    const later = await freeCallTimes(database.db, { now, fromLocalDate: "2026-12-25" });
+    expect(later.slots.map((slot) => slot.startsAt.toISOString())).toContain("2026-12-25T07:00:00.000Z");
+    expect(later.slots.every((slot) => slot.startsAt.toISOString() >= "2026-12-24T21:00:00.000Z")).toBe(true);
+  });
+
+  it("перенос из разговора другого лидмагнита оставляет лидмагнит и ссылку прежней записи", async () => {
+    const personId = randomUUID();
+    const [lead, otherLead] = [await createLeadMagnet(database.db, { name: "Первый" }), await createLeadMagnet(database.db, { name: "Второй" })];
+    const first = { kind: "person", personId, passageId: randomUUID(), leadMagnetId: lead.id } satisfies CallParty;
+    const booked = await bookCall(database.db, { party: first, localStart: "2026-11-20T10:00", now, meetingLink: "https://meet.test/a" });
+    if (!booked.ok) throw new Error(booked.reason);
+    const other = { ...first, passageId: randomUUID(), leadMagnetId: otherLead.id };
+    const moved = await rescheduleCall(database.db, { party: other, localStart: "2026-11-20T10:30", now });
+    if (!moved.ok) throw new Error(moved.reason);
+    expect(moved.booking.leadMagnetId).toBe(first.leadMagnetId);
+    expect(moved.booking.meetingLink).toBe("https://meet.test/a");
+  });
+
+  it("несуществующая неделя в адресе — текущая неделя, а не ошибка; окно на 31 февраля не сохраняется", async () => {
+    const current = await readCallCalendarWeek(database.db, { now });
+    expect((await readCallCalendarWeek(database.db, { now, week: "2026-13-01" })).weekStart).toBe(current.weekStart);
+    expect((await readCallCalendarWeek(database.db, { now, week: "2026-02-31" })).weekStart).toBe(current.weekStart);
+    expect(await saveCallWindow(database.db, { date: "2026-02-31", startTime: "10:00", endTime: "11:00", weekly: false }, { now, confirm: false })).toEqual({ ok: false, error: "Нет такой даты" });
   });
 
   it("два разговора одновременно на одно время: записан один, второй получает «занято»", async () => {
@@ -117,6 +149,42 @@ describe("запись на созвон", () => {
   });
 });
 
+describe("несколько записей у человека (после склейки карточек)", () => {
+  /** Две будущие записи одного человека: вторая пришла от склеенной карточки. */
+  async function twoBookings() {
+    const party = person();
+    const first = await bookCall(database.db, { party, localStart: "2026-11-20T10:00", now, meetingLink: null });
+    const merged = person();
+    const second = await bookCall(database.db, { party: merged, localStart: "2026-11-20T11:00", now, meetingLink: null });
+    if (!first.ok || !second.ok) throw new Error("Записи не встали");
+    await database.pool.query("update app.call_bookings set person_id = $1 where id = $2", [party.kind === "person" && party.personId, second.booking.id]);
+    return { party, first: first.booking, second: second.booking };
+  }
+
+  it("агент видит все будущие записи человека", async () => {
+    const { party, first, second } = await twoBookings();
+    expect((await futureBookingsOf(database.db, party, now)).map((row) => row.id)).toEqual([first.id, second.id]);
+  });
+
+  it("отмена и перенос — той записи, что названа; без названия при двух записях — отказ", async () => {
+    const { party, first, second } = await twoBookings();
+    expect(await cancelCall(database.db, { party, now })).toEqual({ ok: false, reason: "which_booking" });
+    expect(await rescheduleCall(database.db, { party, localStart: "2026-11-20T10:30", now })).toEqual({ ok: false, reason: "which_booking" });
+
+    const cancelled = await cancelCall(database.db, { party, now, bookingId: second.id });
+    expect(cancelled.ok && cancelled.booking.id).toBe(second.id);
+    const moved = await rescheduleCall(database.db, { party, localStart: "2026-11-20T10:30", now, bookingId: first.id });
+    expect(moved.ok && moved.previous.id).toBe(first.id);
+  });
+
+  it("чужую запись по id не отменить", async () => {
+    const { party } = await twoBookings();
+    const other = await bookCall(database.db, { party: person(), localStart: "2026-11-20T11:30", now, meetingLink: null });
+    if (!other.ok) throw new Error(other.reason);
+    expect(await cancelCall(database.db, { party, now, bookingId: other.booking.id })).toEqual({ ok: false, reason: "no_booking" });
+  });
+});
+
 describe("правка окон при существующих записях", () => {
   it("удаление окна с записью: без согласия — список записей, которые окажутся вне окон; с согласием — записи остаются", async () => {
     const [window] = (await database.pool.query("select id from app.call_windows")).rows as Array<{ id: string }>;
@@ -183,6 +251,17 @@ describe("одновременные действия", () => {
     );
     expect(moved).toEqual({ ok: false, reason: "no_booking" });
     expect((await listCallBookings(database.db, { now })).map((row) => row.status)).toEqual(["cancelled"]);
+  });
+
+  it("эксперт и человек отменяют одновременно: отмена остаётся за экспертом", async () => {
+    const party = person();
+    const booked = await bookCall(database.db, { party, localStart: "2026-11-20T10:00", now, meetingLink: null });
+    if (!booked.ok) throw new Error(booked.reason);
+    const cancelled = await whileUncommitted([`update app.call_bookings set status = 'cancelled', cancelled_by = 'expert', cancelled_at = now() where id = '${booked.booking.id}'`], () =>
+      cancelCall(database.db, { party, now }),
+    );
+    expect(cancelled).toEqual({ ok: false, reason: "no_booking" });
+    expect((await listCallBookings(database.db, { now })).map((row) => row.cancelledBy)).toEqual(["expert"]);
   });
 
   it("эксперт удаляет окно, пока человек записывается: запись не встаёт вне окон молча", async () => {

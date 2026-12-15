@@ -42,6 +42,8 @@ export async function connectBotAction(_previous: ConnectBotState, formData: For
 export interface BotSettingsState {
   error?: string;
   saved?: boolean;
+  /** Действие выполнено, но есть что сказать эксперту: это не ошибка. */
+  warning?: string;
 }
 
 /** Поведение бота без кода: «ничего», лидмагнит по умолчанию или меню. */
@@ -80,7 +82,7 @@ export async function replaceBotTokenAction(botId: string, _previous: BotSetting
   revalidatePath("/bots");
   revalidatePath(`/bots/${botId}`);
   const bot = await service.getBot(botId);
-  if (bot && !bot.canSendPhotos) return { error: "Ключ заменён, но права «Фотографии» нет и у нового. Создайте ключ ещё раз и отметьте это право." };
+  if (bot && !bot.canSendPhotos) return { saved: true, warning: "Ключ заменён, но права «Фотографии» нет и у нового. Создайте ключ ещё раз и отметьте это право." };
   return { saved: true };
 }
 

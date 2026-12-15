@@ -96,6 +96,8 @@ export default async function Page() {
                   botId: bot.botId,
                   name: `${CHANNEL_LABELS[bot.channel as ChannelKind] ?? bot.channel}: ${bot.title}${bot.username ? ` (@${bot.username})` : ""}`,
                   state: bot.state,
+                  connectedAt: bot.connectedAt?.toISOString() ?? null,
+                  awaitingStart: bot.awaitingStart,
                   failure: bot.failure,
                 }))}
               />

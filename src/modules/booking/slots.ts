@@ -61,13 +61,16 @@ export interface FreeSlotsInput {
   callMinutes: number;
   now: Date;
   until: Date;
+  /** Раньше этого момента не предлагать (свободное время «с даты»). */
+  notBefore?: Date;
 }
 
 const overlaps = (a: CallInterval, b: CallInterval) => a.startsAt < b.endsAt && b.startsAt < a.endsAt;
 
 /** Свободные созвоны по порядку: окна нарезаны с их начала шагом длины созвона, прошедшие, близкие и занятые выпали. */
 export function freeCallSlots(input: FreeSlotsInput): CallInterval[] {
-  const earliest = new Date(input.now.getTime() + CALL_NOTICE_MINUTES * MINUTE_MS);
+  const noticed = new Date(input.now.getTime() + CALL_NOTICE_MINUTES * MINUTE_MS);
+  const earliest = input.notBefore && input.notBefore > noticed ? input.notBefore : noticed;
   const callMs = input.callMinutes * MINUTE_MS;
   const byStart = new Map<number, CallInterval>();
   for (const window of input.windows) {
@@ -83,12 +86,19 @@ export function freeCallSlots(input: FreeSlotsInput): CallInterval[] {
   return [...byStart.values()].sort((a, b) => a.startsAt.getTime() - b.startsAt.getTime());
 }
 
-const LOCAL_START = /^(\d{4}-\d{2}-\d{2})T([01]\d|2[0-3]):([0-5]\d)$/;
+const LOCAL_START = /^(\d{4}-\d{2}-\d{2})T([01]\d|2[0-3]):([0-5]\d)([+-](?:[01]\d|2[0-3]):[0-5]\d)?$/;
 
-/** Начало созвона по часам эксперта (`ГГГГ-ММ-ДДTЧЧ:ММ`) как момент; не время — `null`. */
+/**
+ * Начало созвона по часам эксперта как момент; не время — `null`. Со сдвигом (`ГГГГ-ММ-ДДTЧЧ:ММ+ЧЧ:ММ`) — ровно этот
+ * момент: в ночь перевода часов одно и то же «02:30» бывает дважды. Без сдвига (старый вид) — по поясу эксперта.
+ */
 export function localStartToInstant(localStart: string, timeZone: string): Date | null {
   const match = LOCAL_START.exec(localStart.trim());
   if (!match) return null;
+  if (match[4]) {
+    const at = new Date(`${match[1]}T${match[2]}:${match[3]}:00${match[4]}`);
+    return Number.isNaN(at.getTime()) ? null : at;
+  }
   return atLocalTime(match[1]!, `${match[2]}:${match[3]}`, timeZone);
 }
 
@@ -133,7 +143,11 @@ export function slotLabel(slot: CallInterval, timeZone: string): string {
   return `${dayLabel(slot.startsAt, timeZone)}, ${clockLabel(slot.startsAt, timeZone)}–${clockLabel(slot.endsAt, timeZone)} (${timeZoneOffsetLabel(timeZone, slot.startsAt)})`;
 }
 
-/** Начало созвона по часам эксперта для инструмента: `ГГГГ-ММ-ДДTЧЧ:ММ`. */
+/** Начало созвона по часам эксперта для инструмента со сдвигом пояса: `ГГГГ-ММ-ДДTЧЧ:ММ+ЧЧ:ММ`. */
 export function localStartOf(at: Date, timeZone: string): string {
-  return `${localDate(at, timeZone)}T${clockLabel(at, timeZone)}`;
+  const wallClock = `${localDate(at, timeZone)}T${clockLabel(at, timeZone)}`;
+  const offsetMinutes = Math.round((Date.parse(`${wallClock}:00Z`) - at.getTime()) / MINUTE_MS);
+  const sign = offsetMinutes < 0 ? "-" : "+";
+  const abs = Math.abs(offsetMinutes);
+  return `${wallClock}${sign}${String(Math.floor(abs / 60)).padStart(2, "0")}:${String(abs % 60).padStart(2, "0")}`;
 }

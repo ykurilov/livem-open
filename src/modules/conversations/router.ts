@@ -14,7 +14,7 @@ import type { Database, DatabaseExecutor } from "../platform/db";
 import type { JobEnqueuer } from "../platform/queue";
 import { readSettings } from "../platform/settings";
 import { programStartDate } from "../program";
-import { recordSenlerError, SenlerError, senlerConnections, senlerGroupFor, senlerSubscription, type SenlerApi } from "../senler";
+import { queueSenlerSubscribe, recordSenlerError, SenlerError, senlerConnections, senlerSubscription, type SenlerApi } from "../senler";
 import { buildMenu, chooseNoCodeReply, codeFromMenuPayload, findPublishedTarget, isPublishedOnBot, menuOffersSwitch, type StartTarget } from "./no-code";
 import { endActivePassages, type PassageEndStatus } from "./passage-end";
 import { loadWithoutCodeHistory, REOPEN_WINDOW_MS, whoWritesWithoutCode } from "./returning";
@@ -592,12 +592,6 @@ async function writesAsSenlerSubscriber(deps: RouterDependencies, inboundMessage
   }
 }
 
-/** Задача добавить пришедшего по ссылке в Senler — только если у бота Senler и выбрана группа. */
-async function queueSenlerSubscribe(deps: RouterDependencies, botId: string, passage: { id: string; leadMagnetId: string }): Promise<void> {
-  if (await senlerGroupFor(deps.db, botId, passage.leadMagnetId))
-    await deps.queue.enqueue("senler-subscribe", { passageId: passage.id }, { singletonKey: passage.id });
-}
-
 /** Концы сценариев из решения. Повтор после сбоя не закончит разговор, который с тех пор снова идёт. */
 async function endFlows(deps: RouterDependencies, ends: FlowEndInput[]): Promise<void> {
   for (const end of ends) {
@@ -630,6 +624,7 @@ async function repeatLastMessage(deps: RouterDependencies, inbound: InboundRow, 
     ...(message.imagePath && { imagePath: message.imagePath }),
     ...(message.buttons && { buttons: message.buttons }),
     ...(message.video && { video: message.video }),
+    ...(message.quickReplies?.length && { quickReplies: message.quickReplies }),
     followUps: message.followUps,
     idempotencyKey: `repeat:${inbound.id}`,
   });

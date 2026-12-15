@@ -100,7 +100,10 @@ export type SendResult = { ok: true; externalMessageId: string } | SendFailure;
  * `taken_over` — наш приём сообщений заняли: бота подключили к другому сервису. Само не пройдёт.
  * `temporary` — сеть, прокси или ограничение скорости: может пройти само.
  */
-export type ConnectionCheck = { ok: true } | { ok: false; kind: ConnectionFailureKind; error: string };
+export type ConnectionCheck =
+  /** `incomingProblem` — бот отвечает, но сообщения людей к нам не доходят (мессенджер не может их передать). */
+  | { ok: true; incomingProblem?: string }
+  | { ok: false; kind: ConnectionFailureKind; error: string };
 export type ConnectionFailureKind = "invalid_token" | "taken_over" | "temporary";
 
 export interface BotIdentity {

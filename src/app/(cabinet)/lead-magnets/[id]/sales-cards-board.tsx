@@ -44,6 +44,8 @@ function SalesCardsSection({ stateId }: { stateId: string | null }) {
   if (!board) return null;
   const cards = board.cards.filter((card) => card.stateId === stateId);
   const title = stateId === null ? labels.commonTitle : labels.stageTitle;
+  // Заготовка привязана к сохранённому этапу: у новой, ещё не сохранённой ноды сервер её не примет
+  const unsaved = stateId !== null && !board.states.some((state) => state.id === stateId);
   return (
     <section aria-label={title} data-sales-cards={stateId ?? "common"} className="flex flex-col gap-3 border-t border-[var(--yk-border)] pt-4">
       <h3 className="text-base font-semibold text-[var(--yk-text)]">{title}</h3>
@@ -69,16 +71,20 @@ function SalesCardsSection({ stateId }: { stateId: string | null }) {
           ))}
         </ul>
       )}
-      <Button
-        variant="secondary"
-        size="sm"
-        className="self-start"
-        disabled={board.locked}
-        onClick={() => setOpened({ stateId, title: "", when: "", text: "", mode: "own_words" })}
-      >
-        <Plus aria-hidden="true" className="size-3.5" />
-        {labels.add}
-      </Button>
+      {unsaved ? (
+        <p className="text-xs text-[var(--yk-muted)]">{labels.saveScenarioFirst}</p>
+      ) : (
+        <Button
+          variant="secondary"
+          size="sm"
+          className="self-start"
+          disabled={board.locked}
+          onClick={() => setOpened({ stateId, title: "", when: "", text: "", mode: "own_words" })}
+        >
+          <Plus aria-hidden="true" className="size-3.5" />
+          {labels.add}
+        </Button>
+      )}
       {opened && (
         <SalesCardDialog
           key={opened.id ?? "new"}

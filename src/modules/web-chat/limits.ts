@@ -21,6 +21,15 @@ export const newVisitorsPerAddress = (address: string): WebChatLimit => ({ key: 
 /** Сообщений с одного адреса в минуту по всем его посетителям: посетителей не размножить ради расходов на модель. */
 export const messagesPerAddress = (address: string): WebChatLimit => ({ key: `message:${address}`, limit: 120, windowMs: MINUTE_MS });
 
+/**
+ * Сервер эксперта с ключом лидмагнита ходит за всех посетителей своего сайта, а у каждого посетителя — свой адрес
+ * `key:<лидмагнит>:<id посетителя>` с обычными пределами. На весь ключ — свои, рассчитанные на вебинар в сотни человек:
+ * ключ секретный, общий предел лишь страхует от сбоя на сервере эксперта.
+ */
+export const newVisitorsPerKey = (leadMagnetId: string): WebChatLimit => ({ key: `visitor:key:${leadMagnetId}`, limit: 5000, windowMs: HOUR_MS });
+export const sessionsPerKey = (leadMagnetId: string): WebChatLimit => ({ key: `session:key:${leadMagnetId}`, limit: 3000, windowMs: MINUTE_MS });
+export const messagesPerKey = (leadMagnetId: string): WebChatLimit => ({ key: `message:key:${leadMagnetId}`, limit: 1500, windowMs: MINUTE_MS });
+
 /** Старые окна удаляются изредка, попутно со счётом. */
 const CLEANUP_CHANCE = 0.01;
 const KEEP_WINDOWS_MS = 2 * 24 * HOUR_MS;

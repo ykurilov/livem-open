@@ -83,7 +83,8 @@ describe("completeFlowJson", () => {
     const firstMessages = { maxPerDay: 2, morning: false };
     const kept = parsed(completeFlowJson({ ...compactFlow(base.flow), schedule: { ...schedule, nudges: own, firstMessages } }, base.flow)).schedule;
     expect(kept?.nudges).toEqual(own);
-    expect(kept?.firstMessages).toEqual({ ...firstMessages, maxPerDayByDay: [3, 2] });
+    // Заданный потолок в день график по дням не перебивает: в SDK график главнее, и «раз в день» стало бы тремя
+    expect(kept?.firstMessages).toEqual(firstMessages);
     const byDay = { maxPerDayByDay: [2, 1] };
     expect(parsed(completeFlowJson({ ...compactFlow(base.flow), schedule: { ...schedule, firstMessages: byDay } }, base.flow)).schedule?.firstMessages).toEqual(byDay);
   });

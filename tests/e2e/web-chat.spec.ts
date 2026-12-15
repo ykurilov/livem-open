@@ -250,13 +250,13 @@ test("повисшее открытие, повисшая отправка и с
   await expect(chat.getByRole("log", { name: "Переписка" }).getByText(hung)).toHaveCount(1);
   expect(await connection.db.select().from(inboundMessages).where(eq(inboundMessages.text, hung))).toHaveLength(1);
 
-  // Во второй вкладке начался другой разговор — сообщение из первой показывает, где он идёт, черновик не пропадает
+  // Во второй вкладке начался другой разговор — первая сама показывает, где он идёт, черновик не пропадает
+  await chat.getByRole("textbox", { name: "Сообщение" }).fill(`Ответ про первый ${tag}`);
   const other = await visitor.newPage();
   await other.goto(`/c/${second.code}`);
   await expect(other.getByRole("log", { name: "Переписка" }).getByText(E2E_SCRIPT.firstMessage)).toHaveCount(2, { timeout: 30_000 });
-  await chat.getByRole("textbox", { name: "Сообщение" }).fill(`Ответ про первый ${tag}`);
-  await chat.getByRole("button", { name: "Отправить" }).click();
   await expect(chat.getByText(`Сейчас у вас идёт разговор «Второй ${tag}»`)).toBeVisible({ timeout: 30_000 });
+  await expect(chat.getByRole("log", { name: "Переписка" }).getByText(hung)).toHaveCount(0);
   await expect(chat.getByRole("link", { name: "Перейти в текущий чат" })).toHaveAttribute("href", `/c/${second.code}`);
   await chat.getByRole("button", { name: "Вернуться в этот чат" }).click();
   await expect(chat.getByRole("textbox", { name: "Сообщение" })).toBeEnabled({ timeout: 30_000 });

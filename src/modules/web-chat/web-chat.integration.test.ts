@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createTestDatabase, type TestDatabase } from "../../../tests/integration/db-helper";
 import { createLiveDialogKit, KIT_CIPHER, type LiveDialogKit } from "../../../tests/integration/live-dialog-kit";
@@ -16,6 +16,7 @@ import {
   MESSAGE_MAX_LENGTH,
   MESSAGES_PER_DAY,
   MESSAGES_PER_MINUTE,
+  RESUME_CODE_REUSE_MS,
   SEEN_WRITE_GAP_MS,
   findWebChatVisitor,
   forgetWebChatSubscription,
@@ -31,8 +32,10 @@ import {
   webChatImagePath,
   webChatResumeCode,
   webChatElsewhere,
+  webChatOtherChat,
   webChatTitle,
   webChatVoiceInput,
+  webChatVoicePayer,
   type WebChatDependencies,
 } from ".";
 
@@ -297,6 +300,20 @@ describe("веб-чат лидмагнита", () => {
     expect(replay.visitorId).not.toBe(visitor.id);
   });
 
+  it("использованный код входа гаснет через несколько минут, даже если манифест больше не перечитали", async () => {
+    const lead = await kit.publish();
+    const browser = await open(lead.code);
+    const visitor = await visitorOf(browser.token);
+    const resume = await webChatResumeCode(kit.db, KIT_CIPHER, visitor);
+    // До первого запуска код ждёт сколько угодно: веб-приложение могут открыть через недели
+    kit.clock.advance(30 * 24 * 60 * 60_000);
+    expect((await open(lead.code, null, resume)).visitorId).toBe(visitor.id);
+    kit.clock.advance(RESUME_CODE_REUSE_MS - 60_000);
+    expect((await open(lead.code, null, resume)).visitorId).toBe(visitor.id);
+    kit.clock.advance(2 * 60_000);
+    expect((await open(lead.code, null, resume)).visitorId).not.toBe(visitor.id);
+  });
+
   it("ответ из вкладки другого лидмагнита не уходит в текущий разговор", async () => {
     const first = await kit.publish();
     const second = await kit.publish();
@@ -387,6 +404,24 @@ describe("веб-чат лидмагнита", () => {
     expect(await webChatVoiceInput(kit.db, "no-such-code")).toBe(false);
     await unpublishLeadMagnet(kit.db, voiced.leadMagnetId);
     expect(await webChatVoiceInput(kit.db, voiced.code)).toBe(false);
+  });
+
+  it("диктовка оплачивается только идущим или продолженным разговором; законченный и сброшенный — без голоса", async () => {
+    const published = await kit.publish({ voiceInput: true });
+    const opened = await open(published.code);
+    const visitor = await visitorOf(opened.token);
+    const [passage] = await kit.db.select().from(passages).where(eq(passages.leadMagnetId, published.leadMagnetId));
+    expect(await webChatVoicePayer(kit.db, visitor.id, published.code)).toMatchObject({ chatId: passage!.chatId });
+
+    await kit.db.update(passages).set({ status: "completed", endedAt: kit.clock.now(), nextReminderAt: null }).where(eq(passages.id, passage!.id));
+    expect(await webChatVoicePayer(kit.db, visitor.id, published.code)).toBeNull();
+
+    await kit.db.update(passages).set({ returnedAfterEndAt: kit.clock.now() }).where(eq(passages.id, passage!.id));
+    expect(await webChatVoicePayer(kit.db, visitor.id, published.code)).toMatchObject({ chatId: passage!.chatId });
+
+    // «Начать заново» пишет время по часам базы, как и начало прохождения
+    await kit.db.update(people).set({ conversationsResetAt: sql`clock_timestamp()` }).where(eq(people.id, passage!.personId));
+    expect(await webChatVoicePayer(kit.db, visitor.id, published.code)).toBeNull();
   });
 
   it("снятый лидмагнит, а идёт разговор другого — чат закончен, без ленты, с адресом текущего разговора", async () => {
@@ -563,6 +598,160 @@ describe("веб-чат лидмагнита", () => {
       ["А когда созвон?", undefined],
       ["И сколько стоит?", true],
     ]);
+  });
+
+  it("«Начать заново» после конца программы и других разговоров нет: открытие ссылки начинает программу, нажатие на уведомление — нет", async () => {
+    const marathon = await kit.publish({ name: "Марафон", program: newProgramSettings(3), returnAfterProgram: "restart" });
+    const opened = await open(marathon.code);
+    await kit.db.update(passages).set({ status: "completed", endedAt: kit.clock.now(), nextReminderAt: null }).where(eq(passages.leadMagnetId, marathon.leadMagnetId));
+    const statuses = async () =>
+      (await kit.db.select({ status: passages.status }).from(passages).where(eq(passages.leadMagnetId, marathon.leadMagnetId)).orderBy(passages.startedAt)).map(
+        (row) => row.status,
+      );
+
+    const fromNotification = await openWebChat(deps, { token: opened.token, code: marathon.code, address, fromNotification: true });
+    expect(fromNotification).toMatchObject({ kind: "opened" });
+    await kit.drain();
+    expect(await statuses()).toEqual(["completed"]);
+
+    await open(marathon.code, opened.token);
+    expect(await statuses()).toEqual(["completed", "active"]);
+    // Повтор открытия посреди нового разговора его не начинает
+    await open(marathon.code, opened.token);
+    expect(await statuses()).toEqual(["completed", "active"]);
+  });
+
+  it("два законченных разговора с «Агент продолжит»: страница первого возвращает в него, консультант второго ей не отвечает", async () => {
+    const yoga = await kit.publish({ name: "Курс по йоге", returnAfterProgram: "continue" });
+    const dance = await kit.publish({ name: "Курс по танцам", returnAfterProgram: "continue" });
+    const opened = await open(yoga.code);
+    await open(dance.code, opened.token);
+    const visitor = await visitorOf(opened.token);
+    const [person] = await kit.db.select().from(people).where(eq(people.externalUserId, visitor.id));
+    await kit.db.update(passages).set({ status: "completed", endedAt: kit.clock.now(), nextReminderAt: null }).where(eq(passages.personId, person!.id));
+    const passageOf = async (leadMagnetId: string) =>
+      (await kit.db.select().from(passages).where(and(eq(passages.personId, person!.id), eq(passages.leadMagnetId, leadMagnetId))).orderBy(passages.startedAt)).at(-1)!;
+
+    expect(await webChatElsewhere(kit.db, yoga.code, visitor, kit.clock.now())).toBeNull();
+    await open(yoga.code, opened.token);
+    expect((await passageOf(yoga.leadMagnetId)).returnedAfterEndAt).not.toBeNull();
+    expect((await passageOf(dance.leadMagnetId)).returnedAfterEndAt).toBeNull();
+
+    await sendWebChatMessage(deps, visitor, { text: "Вопрос про йогу", clientId: randomUUID(), address, code: yoga.code });
+    await kit.drain();
+    const toDance = await kit.db
+      .select()
+      .from(inboundMessages)
+      .where(and(eq(inboundMessages.text, "Вопрос про йогу"), eq(inboundMessages.passageId, (await passageOf(dance.leadMagnetId)).id)));
+    expect(toDance).toEqual([]);
+  });
+
+  it("два законченных разговора с «Агент продолжит»: А → Б → А — каждый возврат принимает сообщения своей вкладки", async () => {
+    const yoga = await kit.publish({ name: "Курс по йоге", returnAfterProgram: "continue" });
+    const dance = await kit.publish({ name: "Курс по танцам", returnAfterProgram: "continue" });
+    const opened = await open(yoga.code);
+    await open(dance.code, opened.token);
+    const visitor = await visitorOf(opened.token);
+    const [person] = await kit.db.select().from(people).where(eq(people.externalUserId, visitor.id));
+    await kit.db.update(passages).set({ status: "completed", endedAt: kit.clock.now(), nextReminderAt: null }).where(eq(passages.personId, person!.id));
+
+    for (const [lead, text] of [[yoga, "Вернулась к йоге"], [dance, "Вернулась к танцам"], [yoga, "И опять к йоге"]] as const) {
+      kit.clock.advance(60_000);
+      await open(lead.code, opened.token);
+      expect(await say(opened.token, text, lead.code)).toMatchObject({ ok: true });
+      const [inbound] = await kit.db.select({ passageId: inboundMessages.passageId }).from(inboundMessages).where(eq(inboundMessages.text, text));
+      const [own] = await kit.db
+        .select({ id: passages.id })
+        .from(passages)
+        .where(and(eq(passages.personId, person!.id), eq(passages.leadMagnetId, lead.leadMagnetId)));
+      expect(inbound?.passageId).toBe(own!.id);
+    }
+  });
+
+  it("старая вкладка другого разговора: опрос не отдаёт чужие ответы под её названием, а говорит, какой разговор идёт", async () => {
+    const yoga = await kit.publish({ name: "Курс по йоге" });
+    const marathon = await kit.publish({ name: "Марафон", program: newProgramSettings(3) });
+    const dance = await kit.publish({ name: "Курс по танцам" });
+    const opened = await open(yoga.code);
+    const visitor = await visitorOf(opened.token);
+    expect(await webChatOtherChat(kit.db, yoga.code, visitor, kit.clock.now())).toBeNull();
+
+    // Вкладка йоги осталась открытой, в соседней начался марафон: в йогу можно вернуться, она начнётся заново
+    await open(marathon.code, opened.token);
+    const dancing = { code: dance.code, title: "Курс по танцам" };
+    const marathonNow = { code: marathon.code, title: "Марафон" };
+    expect(await webChatOtherChat(kit.db, yoga.code, visitor, kit.clock.now())).toEqual({ closed: false, current: marathonNow });
+    expect(await webChatOtherChat(kit.db, marathon.code, visitor, kit.clock.now())).toBeNull();
+
+    // Программа марафона закончилась, идут танцы: вкладка марафона — чат закончен
+    await kit.db.update(passages).set({ status: "completed", endedAt: kit.clock.now(), nextReminderAt: null }).where(eq(passages.leadMagnetId, marathon.leadMagnetId));
+    await open(dance.code, opened.token);
+    expect(await webChatOtherChat(kit.db, marathon.code, visitor, kit.clock.now())).toEqual({ closed: true, current: dancing });
+  });
+
+  it("старт по ссылке ещё не разобран — опрос новой вкладки не считает её чужой", async () => {
+    const yoga = await kit.publish({ name: "Курс по йоге" });
+    const dance = await kit.publish({ name: "Курс по танцам" });
+    const opened = await open(yoga.code);
+    const visitor = await visitorOf(opened.token);
+    expect(await openWebChat(deps, { token: opened.token, code: dance.code, address })).toMatchObject({ kind: "opened" });
+    expect(await webChatOtherChat(kit.db, dance.code, visitor, kit.clock.now())).toBeNull();
+    await kit.drain();
+    expect(await webChatOtherChat(kit.db, dance.code, visitor, kit.clock.now())).toBeNull();
+  });
+
+  it("ссылка другого лидмагнита открыта, старт ещё не разобран: сообщение из старой вкладки не уходит в новый лидмагнит", async () => {
+    const yoga = await kit.publish({ name: "Курс по йоге" });
+    const dance = await kit.publish({ name: "Курс по танцам" });
+    const opened = await open(yoga.code);
+    const visitor = await visitorOf(opened.token);
+    expect(await openWebChat(deps, { token: opened.token, code: dance.code, address })).toMatchObject({ kind: "opened" });
+
+    // Очередь старт танцев не разобрала: идущим ещё считается йога, но сообщение без кода после разбора ушло бы в танцы
+    const stale = await sendWebChatMessage(deps, visitor, { text: "Про йогу", clientId: randomUUID(), address, code: yoga.code });
+    expect(stale).toMatchObject({ ok: false, reason: "other_chat", current: { code: dance.code, title: "Курс по танцам" } });
+    // Вкладка самого нового лидмагнита пишет без помех
+    kit.clock.advance(2_000);
+    const fresh = await sendWebChatMessage(deps, visitor, { text: "Про танцы", clientId: randomUUID(), address, code: dance.code });
+    expect(fresh, JSON.stringify(fresh)).toMatchObject({ ok: true });
+    await kit.drain();
+    expect((await kit.db.select({ text: inboundMessages.text }).from(inboundMessages).where(eq(inboundMessages.text, "Про йогу")))).toHaveLength(0);
+  });
+
+  it("законченный веб-чат А, идёт Б: значок или уведомление А — чат закончен, Б не закрывается и А заново не начинается", async () => {
+    const marathon = await kit.publish({ name: "Марафон", program: newProgramSettings(3), returnAfterProgram: "restart" });
+    const dance = await kit.publish({ name: "Курс по танцам" });
+    const opened = await open(marathon.code);
+    await kit.db.update(passages).set({ status: "completed", endedAt: kit.clock.now(), nextReminderAt: null }).where(eq(passages.leadMagnetId, marathon.leadMagnetId));
+    await open(dance.code, opened.token);
+    const statuses = async () =>
+      (await kit.db.select({ id: passages.leadMagnetId, status: passages.status }).from(passages).where(inArray(passages.leadMagnetId, [marathon.leadMagnetId, dance.leadMagnetId])))
+        .map((row) => `${row.id === dance.leadMagnetId ? "танцы" : "марафон"}:${row.status}`)
+        .sort();
+    expect(await statuses()).toEqual(["марафон:completed", "танцы:active"]);
+
+    for (const flag of [{ fromHomeScreen: true }, { fromNotification: true }]) {
+      const reopened = await openWebChat(deps, { token: opened.token, code: marathon.code, address, ...flag });
+      expect(reopened).toMatchObject({ kind: "closed", title: "Марафон", current: { code: dance.code, title: "Курс по танцам" } });
+      await kit.drain();
+      expect(await statuses()).toEqual(["марафон:completed", "танцы:active"]);
+    }
+    // Ссылкой, как раньше, марафон начинается заново и заменяет идущий разговор
+    await open(marathon.code, opened.token);
+    expect(await statuses()).toEqual(["марафон:active", "марафон:completed", "танцы:not_completed"]);
+  });
+
+  it("«Начать заново» после конца программы: значок на экране «Домой» возвращает к переписке, а не начинает программу", async () => {
+    const marathon = await kit.publish({ name: "Марафон", program: newProgramSettings(3), returnAfterProgram: "restart" });
+    const opened = await open(marathon.code);
+    await kit.db.update(passages).set({ status: "completed", endedAt: kit.clock.now(), nextReminderAt: null }).where(eq(passages.leadMagnetId, marathon.leadMagnetId));
+    const statuses = async () => (await kit.db.select({ status: passages.status }).from(passages).where(eq(passages.leadMagnetId, marathon.leadMagnetId))).map((row) => row.status);
+
+    for (let launch = 0; launch < 2; launch++) {
+      expect(await openWebChat(deps, { token: opened.token, code: marathon.code, address, fromHomeScreen: true })).toMatchObject({ kind: "opened" });
+      await kit.drain();
+      expect(await statuses()).toEqual(["completed"]);
+    }
   });
 
   it("возврат к ссылке после законченного разговора — к переписке; переход с другого лидмагнита — снова этот", async () => {

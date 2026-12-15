@@ -43,11 +43,12 @@ function RoleSwapStart({
   const testClient = useTestClient();
   const description = testClient?.description ?? "";
   const [brief, setBrief] = useState(description);
-  // Описание поправили шестерёнкой в «Проверке», пока экран старта ждал в скрытом режиме: поле показывает новое
+  // Описание поправили шестерёнкой в «Проверке», пока экран старта ждал в скрытом режиме: нетронутое поле показывает
+  // новое, а текст, который эксперт уже правил здесь, остаётся
   const [shownDescription, setShownDescription] = useState(description);
   if (shownDescription !== description) {
     setShownDescription(description);
-    if (brief.trim() !== description) setBrief(description);
+    if (brief.trim() === shownDescription) setBrief(description);
   }
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);

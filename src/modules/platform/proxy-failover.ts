@@ -12,6 +12,7 @@ import type { ProviderFallbackConnection } from "@ykurilov/agent-chat-core";
  *
  * Повтор того же запроса через запасной — только когда он не мог дойти до получателя (соединения не было) или
  * его повтор безвреден (`isReplaySafe`). Сообщение человеку при обрыве посреди запроса не повторяется: оно могло уйти.
+ * Ответ на безопасный запрос читается целиком внутри попытки, поэтому обрыв посреди тела тоже ведёт на запасной.
  */
 
 type Environment = Record<string, string | undefined>;
@@ -77,6 +78,8 @@ const NOT_CONNECTED_CODES = new Set([
   "CERT_HAS_EXPIRED",
   "DEPTH_ZERO_SELF_SIGNED_CERT",
   "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+  "UND_ERR_PRX_TLS",
+  "UND_ERR_PRX_CONN",
 ]);
 
 /** Сбои пути, после которых запрос мог дойти до получателя: связь оборвалась уже во время запроса. */
@@ -93,7 +96,10 @@ function pathFailure(error: unknown): Failure | null {
     if (typeof code !== "string") continue;
     // Обрыв до установки защищённого соединения: запрос ещё не ушёл
     if (code === "ECONNRESET" && /before secure TLS connection/i.test(cause.message)) return { kind: "not_connected", reason: code };
-    if (NOT_CONNECTED_CODES.has(code) || code.startsWith("ERR_SSL") || code.startsWith("ERR_TLS")) return { kind: "not_connected", reason: code };
+    // Обычный прокси не открыл туннель (CONNECT не 200) или сам не соединился: до получателя запрос не дошёл
+    if (code === "UND_ERR_ABORTED" && /HTTP Tunneling/i.test(cause.message)) return { kind: "not_connected", reason: "прокси отказал в соединении" };
+    // socks5-прокси отказал на уровне протокола (вход, ответ на соединение): до получателя запрос не дошёл
+    if (NOT_CONNECTED_CODES.has(code) || code.startsWith("UND_ERR_SOCKS5") || code.startsWith("ERR_SSL") || code.startsWith("ERR_TLS")) return { kind: "not_connected", reason: code };
     if (BROKEN_CODES.has(code)) return { kind: "broken", reason: code };
   }
   return null;
@@ -197,6 +203,16 @@ function pathUnder(url: string, base: string): string | null {
   return rest === "" || rest.startsWith("/") || rest.startsWith("?") || rest.startsWith("#") ? rest : null;
 }
 
+/** Статусы, у ответа с которыми тела быть не может. */
+const NULL_BODY_STATUSES = new Set([101, 103, 204, 205, 304]);
+
+/** Ответ с уже прочитанным телом: дальше его чтение не оборвётся. */
+async function readWhole(response: Response): Promise<Response> {
+  const body = await response.arrayBuffer();
+  const init = { status: response.status, statusText: response.statusText, headers: response.headers };
+  return new Response(NULL_BODY_STATUSES.has(response.status) ? null : body, init);
+}
+
 const isTimeout = (reason: unknown) => reason instanceof Error && reason.name === "TimeoutError";
 
 /**
@@ -283,8 +299,10 @@ export function createProxyRoute(options: ProxyRouteOptions): ProxyRoute {
                 ? await viaProxy(address + path, withoutPrimaryHeaders(attemptInit)).catch((error: unknown) => Promise.reject(redacted(error, secrets)))
                 : await send(address + path, attemptInit);
             if (!isProxyGatewayResponse(response)) {
+              // Безопасный запрос читается целиком внутри попытки: обрыв связи посреди тела — тоже сбой пути
+              const whole = replaySafe ? await readWhole(response) : response;
               if (isPrimary) primaryAnswered(startedEpoch);
-              return response;
+              return whole;
             }
             if (isPrimary) primaryFailed(`ответ ${response.status}`);
             // Прокси мог успеть передать запрос получателю — неповторяемое не повторяем

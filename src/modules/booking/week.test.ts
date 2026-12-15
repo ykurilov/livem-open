@@ -1,7 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { callWeek, weekStartOf } from "./week";
+import { callWeek, isCalendarDate, weekStartOf } from "./week";
 
 const ZONE = "Europe/Moscow";
+
+describe("день календаря", () => {
+  it("настоящую дату принимает, несуществующую и не дату — нет", () => {
+    expect(isCalendarDate("2026-11-19")).toBe(true);
+    expect(isCalendarDate("2028-02-29")).toBe(true);
+    expect(isCalendarDate("2026-13-01")).toBe(false);
+    expect(isCalendarDate("2026-02-31")).toBe(false);
+    expect(isCalendarDate("вчера")).toBe(false);
+  });
+});
 
 describe("неделя календаря созвонов", () => {
   it("неделя начинается с понедельника по часам эксперта", () => {
