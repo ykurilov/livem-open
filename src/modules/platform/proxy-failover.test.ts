@@ -1,5 +1,10 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createProxyRoute, proxyRouteFromEnv, resetProxyRoutes } from "./proxy-failover";
+import { mkdtemp, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createTelegramAdapter } from "../channels/telegram/adapter";
+import { basicAuth, refusedBaseUrl, startConnectProxy, startReceiver } from "./test-network";
 
 const PRIMARY = "https://fr.proxy.test/telegram";
 const FALLBACK = "https://ams.proxy.test/telegram";
@@ -336,5 +341,176 @@ describe("маршрут из окружения", () => {
 
   it("запасной без основного ничего не включает", () => {
     expect(proxyRouteFromEnv({ TELEGRAM_API_FALLBACK_BASE_URL: FALLBACK }, "TELEGRAM_API_BASE_URL")).toBeUndefined();
+  });
+});
+
+describe("запасной через обычный прокси с логином", () => {
+  const PROXY = "socks5://lm-user:very-secret-password@sg.proxy.test:1080";
+  const TELEGRAM = "https://api.telegram.org";
+
+  /** Транспорт обычного прокси: записывает, что ушло через него, и чем ответить. */
+  function proxyTransport(answer: () => Answer = ok) {
+    const sent: Array<{ proxy: string; url: string; headers: Headers; body: unknown }> = [];
+    const transport = (proxy: string) =>
+      (async (input: RequestInfo | URL, init?: RequestInit) => {
+        sent.push({ proxy, url: String(input), headers: new Headers(init?.headers), body: init?.body });
+        const result = answer();
+        if (result instanceof Error) throw result;
+        return result;
+      }) as typeof globalThis.fetch;
+    return { sent, transport };
+  }
+
+  function viaProxy(options: Partial<Parameters<typeof createProxyRoute>[0]> = {}) {
+    const via = proxyTransport();
+    const made = route({ fallback: TELEGRAM, fallbackProxy: PROXY, proxyTransport: via.transport, ...options });
+    return { ...made, sent: via.sent };
+  }
+
+  it("основной не отвечает — запрос идёт на сам Telegram через прокси, без пропуска нашего прокси", async () => {
+    const { route: proxy, sent, logs } = viaProxy();
+    const net = network({ [PRIMARY]: () => networkError("ECONNREFUSED") });
+    const body = JSON.stringify({ url: "https://app.test/hook" });
+    const response = await proxy.fetchVia(net.fetch)(`${PRIMARY}/bot1:abc/setWebhook`, { method: "POST", headers: { "x-proxy-token": "secret-proxy-token", "content-type": "application/json" }, body });
+    expect(response.status).toBe(200);
+    expect(net.calls).toEqual([`${PRIMARY}/bot1:abc/setWebhook`]);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.proxy).toBe(PROXY);
+    expect(sent[0]!.url).toBe(`${TELEGRAM}/bot1:abc/setWebhook`);
+    expect(sent[0]!.headers.get("x-proxy-token")).toBeNull();
+    expect(sent[0]!.headers.get("content-type")).toBe("application/json");
+    expect(sent[0]!.body).toBe(body);
+    expect(logs).toHaveLength(1);
+    expect(logs[0]).toContain("sg.proxy.test");
+    expect(logs[0]).not.toContain("very-secret-password");
+    expect(logs[0]).not.toContain("lm-user");
+  });
+
+  it("после переключения следующие запросы сразу через прокси, основной не трогается", async () => {
+    const { route: proxy, sent } = viaProxy();
+    const net = network({ [PRIMARY]: () => networkError("ECONNREFUSED") });
+    const send = proxy.fetchVia(net.fetch);
+    await send(`${PRIMARY}/bot1:abc/getMe`, { method: "POST" });
+    await send(`${PRIMARY}/bot1:abc/getWebhookInfo`, { method: "POST" });
+    expect(net.calls).toEqual([`${PRIMARY}/bot1:abc/getMe`]);
+    expect(sent.map((item) => item.url)).toEqual([`${TELEGRAM}/bot1:abc/getMe`, `${TELEGRAM}/bot1:abc/getWebhookInfo`]);
+  });
+
+  it("сообщение человеку оборвалось посреди отправки — через прокси не повторяется", async () => {
+    const { route: proxy, sent } = viaProxy();
+    const net = network({ [PRIMARY]: () => networkError("ECONNRESET", "socket hang up") });
+    const send = proxy.fetchVia(net.fetch, { isReplaySafe: (url) => !url.endsWith("/sendMessage") });
+    await expect(send(`${PRIMARY}/bot1:abc/sendMessage`, { method: "POST", body: "{}" })).rejects.toThrow();
+    expect(sent).toEqual([]);
+  });
+
+  it("ответ получателя через прокси (ошибка API) отдаётся как есть", async () => {
+    const via = proxyTransport(() => new Response(JSON.stringify({ ok: false }), { status: 401, headers: { "content-type": "application/json" } }));
+    const { route: proxy } = route({ fallback: TELEGRAM, fallbackProxy: PROXY, proxyTransport: via.transport });
+    const net = network({ [PRIMARY]: () => networkError("ECONNREFUSED") });
+    expect((await proxy.fetchVia(net.fetch)(`${PRIMARY}/bot1:abc/getMe`, { method: "POST" })).status).toBe(401);
+  });
+
+  it("ошибка прокси не выдаёт логин и пароль", async () => {
+    const via = proxyTransport(() => {
+      const cause = Object.assign(new Error(`ECONNREFUSED ${PROXY}`), { code: "ECONNREFUSED" });
+      const error = new TypeError(`connect via ${PROXY} failed`, { cause });
+      // Стек уже прочитан (журнал, отладчик) — в нём пароль, вычистить нужно и его
+      void cause.stack;
+      void error.stack;
+      return error;
+    });
+    const { route: proxy } = route({ fallback: TELEGRAM, fallbackProxy: PROXY, proxyTransport: via.transport });
+    const net = network({ [PRIMARY]: () => networkError("ECONNREFUSED") });
+    const error = await proxy.fetchVia(net.fetch)(`${PRIMARY}/bot1:abc/getMe`, { method: "POST" }).then(
+      () => new Error("ответ вместо ошибки"),
+      (thrown: unknown) => thrown as Error,
+    );
+    expect(error).toBeInstanceOf(TypeError);
+    for (const text of [error.message, error.stack, (error.cause as Error).message, (error.cause as Error).stack]) expect(text).not.toContain("very-secret-password");
+  });
+});
+
+describe("тело запроса через настоящий обычный прокси", () => {
+  it("картинка Telegram (sendPhoto, FormData) доходит через прокси как multipart с файлом", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const proxy = await startConnectProxy({ tunnel: true });
+    const receiver = await startReceiver();
+    try {
+      const primary = await refusedBaseUrl("/telegram");
+      const made = createProxyRoute({ name: "Telegram", primary, fallback: receiver.baseUrl, fallbackProxy: proxy.url("lm-user", "very-secret-password") });
+      const adapter = createTelegramAdapter({ apiBaseUrl: primary, proxyToken: "secret-proxy-token", fetch: made.fetchVia() });
+      const dir = await mkdtemp(join(tmpdir(), "lm-photo-"));
+      const imagePath = join(dir, "cover.png");
+      const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]);
+      await writeFile(imagePath, png);
+      const bot = { id: "bot-1", token: "1:abc", externalId: "1", username: "live_magnet_bot", webhookSecret: "hook-secret_1" };
+      const result = await adapter.send(bot, "5550001", { text: "Подпись", imagePath, idempotencyKey: "k1" });
+
+      expect(result.ok).toBe(true);
+      expect(proxy.connects.map((connect) => connect.target)).toEqual([new URL(receiver.baseUrl).host]);
+      const [request] = receiver.requests;
+      expect(new URL(request!.url).pathname).toBe("/bot1:abc/sendPhoto");
+      expect(request!.headers.get("content-type")).toMatch(/^multipart\/form-data; boundary=/);
+      expect(request!.headers.get("x-proxy-token")).toBeNull();
+      const form = await request!.formData();
+      expect(form.get("chat_id")).toBe("5550001");
+      expect(form.get("caption")).toBe("Подпись");
+      const photo = form.get("photo") as File;
+      expect(photo.name).toBe("cover.png");
+      expect(photo.type).toBe("image/png");
+      expect(Buffer.from(await photo.arrayBuffer())).toEqual(png);
+    } finally {
+      vi.restoreAllMocks();
+      await Promise.all([proxy.close(), receiver.close()]);
+    }
+  });
+
+  it("JSON и Blob тоже доходят через прокси без искажений", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const proxy = await startConnectProxy({ tunnel: true });
+    const receiver = await startReceiver();
+    try {
+      const primary = await refusedBaseUrl("/svc");
+      const send = createProxyRoute({ name: "Svc", primary, fallback: receiver.baseUrl, fallbackProxy: proxy.url("lm-user", "very-secret-password") }).fetchVia();
+      await send(`${primary}/json`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ a: 1 }) });
+      await send(`${primary}/blob`, { method: "POST", body: new Blob(["байты"], { type: "text/plain" }) });
+      expect(await receiver.requests[0]!.json()).toEqual({ a: 1 });
+      expect(receiver.requests[1]!.headers.get("content-type")).toBe("text/plain");
+      expect(await receiver.requests[1]!.text()).toBe("байты");
+    } finally {
+      vi.restoreAllMocks();
+      await Promise.all([proxy.close(), receiver.close()]);
+    }
+  });
+});
+
+describe("маршрут из окружения: обычный прокси (FALLBACK_PROXY_URL)", () => {
+  const PROXY = "socks5://lm-user:very-secret-password@sg.proxy.test:1080";
+
+  it("прокси главнее старого запасного адреса и ведёт на сам сервис", () => {
+    const env = { TELEGRAM_API_BASE_URL: PRIMARY, TELEGRAM_API_FALLBACK_BASE_URL: FALLBACK, FALLBACK_PROXY_URL: PROXY };
+    const made = proxyRouteFromEnv(env, "TELEGRAM_API_BASE_URL");
+    expect(made?.fallback).toBe("https://api.telegram.org");
+    expect(made?.fallbackProxy).toBe(PROXY);
+    expect(proxyRouteFromEnv({ FIRECRAWL_BASE_URL: "https://fr.proxy.test/firecrawl", FALLBACK_PROXY_URL: PROXY }, "FIRECRAWL_BASE_URL")?.fallback).toBe("https://api.firecrawl.dev");
+  });
+
+  it("без адреса основного прокси маршрута нет: запросы идут напрямую", () => {
+    expect(proxyRouteFromEnv({ FALLBACK_PROXY_URL: PROXY }, "TELEGRAM_API_BASE_URL")).toBeUndefined();
+  });
+
+  it("настоящий обычный прокси: основной отказал — Telegram просят через прокси с логином", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const proxy = await startConnectProxy();
+    try {
+      const env = { TELEGRAM_API_BASE_URL: await refusedBaseUrl("/telegram"), FALLBACK_PROXY_URL: proxy.url("lm-user", "very-secret-password") };
+      const send = proxyRouteFromEnv(env, "TELEGRAM_API_BASE_URL")!.fetchVia();
+      await send(`${env.TELEGRAM_API_BASE_URL}/bot1:abc/getMe`, { method: "POST" }).catch(() => undefined);
+      expect(proxy.connects).toEqual([{ target: "api.telegram.org:443", authorization: basicAuth("lm-user", "very-secret-password") }]);
+    } finally {
+      vi.restoreAllMocks();
+      await proxy.close();
+    }
   });
 });

@@ -24,7 +24,7 @@ const telegramReplaySafe = (url: string) => !/\/bot[^/]+\/(send|forward|copy)\w*
 
 /**
  * Адрес Bot API, пропуск прокси и `fetch`. Пропуск уходит только вместе с прокси-маршрутом, напрямую в Telegram — никогда.
- * С запасным прокси (`TELEGRAM_API_FALLBACK_BASE_URL`) `fetch` сам уходит на него, когда основной не отвечает.
+ * С запасным путём (`FALLBACK_PROXY_URL` или `TELEGRAM_API_FALLBACK_BASE_URL`) `fetch` сам уходит туда, когда основной не отвечает.
  */
 export function telegramApiFromEnv(
   env: Record<string, string | undefined> = process.env,

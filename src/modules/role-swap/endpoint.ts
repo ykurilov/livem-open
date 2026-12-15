@@ -7,7 +7,7 @@ import { createChatServer } from "@ykurilov/agent-chat-server";
 import type { ConsultantTrialInput } from "../consultant";
 import { createPreviewCorrections } from "../consultant/preview-corrections";
 import { recordRoleSwapAnswers } from "../corrections";
-import { agentFlowOf, currentRulesOf, leadMagnetJudgeFetch, leadMagnetJudgeSettings } from "../flows/runtime";
+import { agentFlowOf, currentRulesOf, leadMagnetJudgeSettings } from "../flows/runtime";
 import { getLeadMagnet, setTestClient, type LeadMagnet, type LeadMagnetSettings } from "../lead-magnets";
 import { previewOwnerId } from "../platform/cabinet-owner";
 import type { Database } from "../platform/db";
@@ -155,14 +155,12 @@ export function createRoleSwapEndpoint(options: RoleSwapEndpointOptions): RoleSw
     },
   });
 
-  const judgeFetch = leadMagnetJudgeFetch(options.env ?? process.env);
   const judge: RoleSwapJudge =
     options.judgeExchange ??
     ((input) =>
       judgeExchange(input, {
         judge: leadMagnetJudgeSettings(options.env ?? process.env),
         port: () => server.service,
-        ...(judgeFetch && { fetch: judgeFetch }),
         ...(options.env && { env: options.env }),
         logError: (line) => console.error(line),
       }));

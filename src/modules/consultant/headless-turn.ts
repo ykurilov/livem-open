@@ -90,8 +90,8 @@ export interface HeadlessConsultantOptions {
   onLogLine?(line: string): void;
 }
 
-/** Виды ошибок SDK, которые значат «провайдер сейчас не может»: сеть, 5xx, таймаут, 429. Их стоит переждать. */
-const PROVIDER_FAILURE_KINDS: ReadonlySet<string> = new Set<ChatErrorKind>(["overloaded", "rate_limited"]);
+/** Виды ошибок SDK, которые значат «провайдер сейчас не может»: сеть, 5xx, таймаут, 429, молчание модели до первого слова. Их стоит переждать. */
+const PROVIDER_FAILURE_KINDS: ReadonlySet<string> = new Set<ChatErrorKind>(["overloaded", "rate_limited", "no_reply"]);
 
 const ERROR_KIND_REASONS: Record<ChatErrorKind, string> = {
   overloaded: "провайдер перегружен или недоступен",
@@ -99,6 +99,7 @@ const ERROR_KIND_REASONS: Record<ChatErrorKind, string> = {
   insufficient_funds: "на счёте провайдера кончились деньги",
   invalid_key: "ключ провайдера не подходит",
   context_overflow: "разговор стал слишком длинным для консультанта",
+  no_reply: "модель не начала отвечать",
   other: "провайдер отклонил запрос, повтор не поможет",
 };
 

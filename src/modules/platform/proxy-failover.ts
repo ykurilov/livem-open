@@ -1,7 +1,11 @@
+import type { ProviderFallbackConnection } from "@ykurilov/agent-chat-core";
+
 /**
- * Запасной прокси. С московского сервера Telegram, OpenRouter и Together доступны только через наш прокси-посредник
- * (`*_BASE_URL`). Связь с ним бывает рвётся — тогда запрос идёт через запасной (`*_FALLBACK_BASE_URL`), а маршрут
- * запоминает это на время и не ходит в мёртвый основной. Запасного адреса нет — всё как раньше, без обёртки.
+ * Запасной прокси для запросов приложения мимо SDK (Telegram, Firecrawl). С московского сервера они доступны только
+ * через наш прокси-посредник (`*_BASE_URL`). Связь с ним бывает рвётся — тогда запрос идёт запасным путём, а маршрут
+ * запоминает это на время и не ходит в мёртвый основной. Запасной путь — обычный прокси с логином (`FALLBACK_PROXY_URL`,
+ * запрос идёт на сам сервис) или, если его нет, старый обратный прокси (`*_FALLBACK_BASE_URL`). Нет ни того, ни другого —
+ * всё как раньше, без обёртки. Запросы к моделям и судье переключает сам SDK (`fallbackConnectionFromEnv`).
  *
  * Переключают только сбои самого пути: соединение не установлено или оборвано, срок вышел, прокси ответил 502/503/504.
  * Ответ получателя (4xx, 429, 500, ошибка API) — как есть: у запасного он будет тем же.
@@ -17,7 +21,15 @@ export interface ProxyRouteOptions {
   /** Имя направления для журнала: «Telegram», «OpenRouter»… */
   name: string;
   primary: string;
+  /** Адрес запасного: обратный прокси или, с `fallbackProxy`, сам сервис. */
   fallback: string;
+  /**
+   * Обычный прокси, через который идут запросы к запасному адресу: `http://логин:пароль@хост:порт` (HTTP CONNECT) или
+   * `socks5://…`. Заголовки основного прокси (`X-Proxy-Token`) через него получателю не уходят.
+   */
+  fallbackProxy?: string;
+  /** Транспорт через обычный прокси; по умолчанию — `fetch` пакета undici с агентом прокси. */
+  proxyTransport?: (proxy: string) => Fetch;
   /** Сколько не трогать основной после его сбоя, мс. По умолчанию 5 минут. */
   cooldownMs?: number;
   now?: () => number;
@@ -39,6 +51,7 @@ export interface ProxyRoute {
   readonly name: string;
   readonly primary: string;
   readonly fallback: string;
+  readonly fallbackProxy?: string;
   /** Адрес, через который сейчас идут запросы. */
   currentBase(): string;
   /** `fetch`, который ходит через живой адрес. Запросы не к основному и не к запасному адресу идут как есть. */
@@ -107,6 +120,67 @@ const hostOf = (base: string) => {
 
 const minutes = (ms: number) => `${Math.round(ms / 60_000)} мин`;
 
+/** Заголовки нашего прокси-посредника: получателю через обычный прокси они не уходят. */
+const PRIMARY_PROXY_HEADERS = ["x-proxy-token"];
+
+const UNDICI = "undici";
+
+/**
+ * Транспорт через обычный прокси: undici грузится только при первом запросе через запасной. Его `fetch` не узнаёт
+ * встроенные в Node `FormData` и `Blob` (шлёт «[object FormData]» как text/plain), поэтому тело заранее собирается
+ * встроенным `Request` в байты вместе с его заголовками (multipart с границей, тип Blob).
+ */
+function undiciProxyTransport(proxy: string): Fetch {
+  let loaded: Promise<{ fetch: Fetch; dispatcher: unknown }> | undefined;
+  return async (input, init) => {
+    loaded ??= (import(/* webpackIgnore: true */ UNDICI) as Promise<typeof import("undici")>).then((undici) => ({
+      fetch: undici.fetch as unknown as Fetch,
+      dispatcher: /^socks5?:/i.test(proxy) ? new undici.Socks5ProxyAgent(proxy) : new undici.ProxyAgent(proxy),
+    }));
+    const { fetch, dispatcher } = await loaded;
+    return fetch(String(input instanceof Request ? input.url : input), { ...(await portableInit(input, init)), dispatcher } as RequestInit);
+  };
+}
+
+/** Запрос в виде, который поймёт любой `fetch`: тело — байты, заголовки — пары строк. */
+async function portableInit(input: RequestInfo | URL, init: RequestInit | undefined): Promise<RequestInit> {
+  const request = new Request(input, init);
+  const body = request.body ? new Uint8Array(await request.arrayBuffer()) : undefined;
+  return { ...init, method: request.method, headers: [...request.headers], body };
+}
+
+/** Логин и пароль прокси — секреты: из текста ошибки (и её причин) они вычищаются. */
+function proxySecrets(proxy: string): string[] {
+  try {
+    const url = new URL(proxy);
+    return [url.password, decodeURIComponent(url.password), url.username, decodeURIComponent(url.username)].filter((value) => value.length >= 3);
+  } catch {
+    return [proxy];
+  }
+}
+
+/** Логин и пароль вычищаются из текста и стека ошибки, всех её причин и вложенных ошибок (`AggregateError`). */
+function redacted<T>(error: T, secrets: string[]): T {
+  const seen = new Set<unknown>();
+  const clean = (text: string) => secrets.reduce((result, secret) => result.replaceAll(secret, "***"), text);
+  const visit = (current: unknown, depth: number) => {
+    if (!(current instanceof Error) || seen.has(current) || depth > 5) return;
+    seen.add(current);
+    current.message = clean(current.message);
+    if (typeof current.stack === "string") current.stack = clean(current.stack);
+    visit(current.cause, depth + 1);
+    if (current instanceof AggregateError) for (const inner of current.errors) visit(inner, depth + 1);
+  };
+  visit(error, 0);
+  return error;
+}
+
+function withoutPrimaryHeaders(init: RequestInit | undefined): RequestInit {
+  const headers = new Headers(init?.headers);
+  for (const header of PRIMARY_PROXY_HEADERS) headers.delete(header);
+  return { ...init, headers };
+}
+
 /**
  * Ответ 502/503/504 — от самого прокси, а не от получателя. Получатели (Telegram, OpenRouter, Together) отвечают JSON,
  * в том числе «нет провайдера»; прокси (nginx, Traefik) на свой сбой — страницей или текстом.
@@ -147,6 +221,10 @@ export function createProxyRoute(options: ProxyRouteOptions): ProxyRoute {
   const cooldownMs = options.cooldownMs ?? PROXY_COOLDOWN_MS;
   const now = options.now ?? Date.now;
   const log = options.log ?? ((line: string) => console.warn(line));
+  const fallbackProxy = options.fallbackProxy;
+  const viaProxy = fallbackProxy ? (options.proxyTransport ?? undiciProxyTransport)(fallbackProxy) : undefined;
+  const secrets = fallbackProxy ? proxySecrets(fallbackProxy) : [];
+  const fallbackName = fallbackProxy ? `${hostOf(fallback)} через прокси ${hostOf(fallbackProxy)}` : hostOf(fallback);
   /** Основной считается мёртвым: запросы идут через запасной, после остывания — одна проба основного. */
   let down = false;
   let downUntil = 0;
@@ -159,7 +237,7 @@ export function createProxyRoute(options: ProxyRouteOptions): ProxyRoute {
     downUntil = now() + cooldownMs;
     if (!down) {
       down = true;
-      log(`[прокси] ${options.name}: основной ${hostOf(primary)} не отвечает (${reason}) — ${minutes(cooldownMs)} через запасной ${hostOf(fallback)}`);
+      log(`[прокси] ${options.name}: основной ${hostOf(primary)} не отвечает (${reason}) — ${minutes(cooldownMs)} через запасной ${fallbackName}`);
     }
   }
 
@@ -199,7 +277,11 @@ export function createProxyRoute(options: ProxyRouteOptions): ProxyRoute {
           const callerCancelled = () => Boolean(init?.signal?.aborted && !isTimeout(init.signal.reason));
           const callerOutOfTime = () => Boolean(!attempt && init?.signal?.aborted);
           try {
-            const response = await send(address + path, attempt ? { ...init, signal: attempt.signal } : init);
+            const attemptInit = attempt ? { ...init, signal: attempt.signal } : init;
+            const response =
+              !isPrimary && viaProxy
+                ? await viaProxy(address + path, withoutPrimaryHeaders(attemptInit)).catch((error: unknown) => Promise.reject(redacted(error, secrets)))
+                : await send(address + path, attemptInit);
             if (!isProxyGatewayResponse(response)) {
               if (isPrimary) primaryAnswered(startedEpoch);
               return response;
@@ -226,35 +308,58 @@ export function createProxyRoute(options: ProxyRouteOptions): ProxyRoute {
     };
   }
 
-  return { name: options.name, primary, fallback, currentBase: () => (down ? fallback : primary), fetchVia };
+  return { name: options.name, primary, fallback, ...(fallbackProxy && { fallbackProxy }), currentBase: () => (down ? fallback : primary), fetchVia };
 }
 
-/** Имя направления в журнале по переменной адреса. */
-const ROUTE_NAMES: Record<string, string> = {
-  TELEGRAM_API_BASE_URL: "Telegram",
-  OPENROUTER_BASE_URL: "OpenRouter",
-  TOGETHER_BASE_URL: "Together",
-  DEEPSEEK_BASE_URL: "DeepSeek",
+/** Переменная обычного прокси с логином — запасной путь для всех направлений: и SDK, и своих запросов. */
+export const FALLBACK_PROXY_VARIABLE = "FALLBACK_PROXY_URL";
+
+/** Направления: имя в журнале и собственный адрес сервиса, куда обычный прокси ведёт запросы напрямую. */
+const DIRECTIONS: Record<string, { name: string; directBaseUrl: string }> = {
+  TELEGRAM_API_BASE_URL: { name: "Telegram", directBaseUrl: "https://api.telegram.org" },
+  FIRECRAWL_BASE_URL: { name: "Firecrawl", directBaseUrl: "https://api.firecrawl.dev" },
 };
 
 /** Переменная запасного адреса: `TELEGRAM_API_BASE_URL` → `TELEGRAM_API_FALLBACK_BASE_URL`. */
 export const fallbackVariableOf = (variable: string) => variable.replace(/_BASE_URL$/, "_FALLBACK_BASE_URL");
 
+const valueOf = (env: Environment, name: string) => env[name]?.trim() || undefined;
+
+/**
+ * Запасной путь в форме SDK (`connectProviders.<провайдер>.fallback`, `judge.openrouter.fallback`). Нужен, только когда
+ * задан основной прокси (`variable`). Обычный прокси (`FALLBACK_PROXY_URL`) главнее старого запасного адреса; у
+ * старого — тот же пропуск, что у основного. Ничего нет — `undefined`.
+ */
+export function fallbackConnectionFromEnv(env: Environment, variable: string): ProviderFallbackConnection | undefined {
+  if (!valueOf(env, variable)) return undefined;
+  const proxy = valueOf(env, FALLBACK_PROXY_VARIABLE);
+  if (proxy) return { proxy };
+  const baseURL = valueOf(env, fallbackVariableOf(variable));
+  if (!baseURL) return undefined;
+  const token = valueOf(env, "PROXY_TOKEN");
+  return { baseURL, ...(token && { headers: { "X-Proxy-Token": token } }) };
+}
+
 /** Маршруты процесса: память о мёртвом основном одна на все места, которые ходят по тем же адресам. */
 const routes = new Map<string, ProxyRoute>();
 
 /**
- * Маршрут по переменной основного адреса (`TELEGRAM_API_BASE_URL`, `OPENROUTER_BASE_URL`…) и её запасной паре.
- * Нет основного или запасного — `undefined`: запросы идут как раньше.
+ * Маршрут своих запросов по переменной основного адреса (`TELEGRAM_API_BASE_URL`, `FIRECRAWL_BASE_URL`) и запасному
+ * пути: обычный прокси (`FALLBACK_PROXY_URL`) на сам сервис или старый `*_FALLBACK_BASE_URL`. Нет основного или
+ * запасного — `undefined`: запросы идут как раньше.
  */
 export function proxyRouteFromEnv(env: Environment, variable: string): ProxyRoute | undefined {
-  const primary = env[variable]?.trim();
-  const fallback = env[fallbackVariableOf(variable)]?.trim();
-  if (!primary || !fallback) return undefined;
-  const key = `${variable}\n${primary}\n${fallback}`;
+  const primary = valueOf(env, variable);
+  if (!primary) return undefined;
+  const direction = DIRECTIONS[variable];
+  const proxy = valueOf(env, FALLBACK_PROXY_VARIABLE);
+  const fallbackProxy = proxy && direction ? proxy : undefined;
+  const fallback = fallbackProxy ? direction!.directBaseUrl : valueOf(env, fallbackVariableOf(variable));
+  if (!fallback) return undefined;
+  const key = [variable, primary, fallback, fallbackProxy ?? ""].join("\n");
   let route = routes.get(key);
   if (!route) {
-    route = createProxyRoute({ name: ROUTE_NAMES[variable] ?? variable, primary, fallback });
+    route = createProxyRoute({ name: direction?.name ?? variable, primary, fallback, ...(fallbackProxy && { fallbackProxy }) });
     routes.set(key, route);
   }
   return route;

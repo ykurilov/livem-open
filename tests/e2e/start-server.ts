@@ -3,6 +3,7 @@
 import { execFileSync, spawn } from "node:child_process";
 import { request as httpRequest } from "node:http";
 import { Pool } from "pg";
+import { Agent, fetch as undiciFetch } from "undici";
 import { seal } from "@/auth/core/cookie-seal";
 import { connectDatabase, migrateDatabase } from "@/modules/platform/db";
 import { TEST_ADMIN_DATABASE_URL } from "../integration/test-database-url";
@@ -50,8 +51,12 @@ worker.on("exit", (code) => {
   if (code) console.error(`Работник остановился с кодом ${code}`);
 });
 
+// Прогрев ждёт сборку сколько нужно: на медленном процессоре страницы собираются дольше пяти минут — встроенного срока ожидания ответа
+const patientAgent = new Agent({ headersTimeout: 0, bodyTimeout: 0 });
+const patientFetch = (url: string, init: Parameters<typeof undiciFetch>[1] = {}) => undiciFetch(url, { ...init, dispatcher: patientAgent });
+
 async function warmUp(): Promise<void> {
-  while (!(await fetch(`${E2E_BASE_URL}/login`).then((response) => response.ok, () => false)))
+  while (!(await patientFetch(`${E2E_BASE_URL}/login`).then((response) => response.ok, () => false)))
     await new Promise((resolve) => setTimeout(resolve, 500));
   const session = {
     user: { id: "e2e-warmup", email: E2E_EMAIL, roles: [] },
@@ -66,10 +71,10 @@ async function warmUp(): Promise<void> {
   // «/knowledge» и «/no-such-page» (своя страница «не найдено») тоже: иначе их первая сборка посреди прогона перезагружает вкладки соседних тестов
   // Страницы независимы: собираются одновременно
   await Promise.all([
-    ...pages.map((path) => fetch(`${E2E_BASE_URL}${path}`, { headers }).then((response) => response.arrayBuffer())),
-    ...posts.map((path) => fetch(`${E2E_BASE_URL}${path}`, { method: "POST", body: "{}" }).then((response) => response.arrayBuffer())),
+    ...pages.map((path) => patientFetch(`${E2E_BASE_URL}${path}`, { headers }).then((response) => response.arrayBuffer())),
+    ...posts.map((path) => patientFetch(`${E2E_BASE_URL}${path}`, { method: "POST", body: "{}" }).then((response) => response.arrayBuffer())),
     // Закрытый маршрут собирается только для вошедшего: без входа его отсекает proxy
-    fetch(`${E2E_BASE_URL}/api/web-chat-owner/start-over`, { method: "POST", body: "{}", headers }).then((response) => response.arrayBuffer()),
+    patientFetch(`${E2E_BASE_URL}/api/web-chat-owner/start-over`, { method: "POST", body: "{}", headers }).then((response) => response.arrayBuffer()),
   ]);
   // Своя страница ошибки сервера: её собирает только оборванный запрос к уже собранному адресу. Конец сборки снаружи
   // не виден, а страница маленькая: десяти секунд хватает, пока вкладок ещё нет

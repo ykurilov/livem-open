@@ -2,6 +2,7 @@ import type { ChatStorage } from "@ykurilov/agent-chat-core";
 import { createPersonLinkTool, PERSON_LINKS_PER_CHAT, type PersonLinkTools } from "@ykurilov/agent-chat-web-tools";
 import { createFirecrawlServices } from "@ykurilov/agent-chat-web-tools/firecrawl";
 import { optionalEnv } from "../platform/env";
+import { proxyRouteFromEnv, type ProxyRoute } from "../platform/proxy-failover";
 
 /**
  * Цена снимка Firecrawl, $: один кредит. Оценка по тарифу с ~5 тыс. кредитов в месяц (~$0,005 за кредит).
@@ -24,6 +25,21 @@ export function createConsultantPersonLink(deps: Pick<PersonLinkDeps, "storage" 
   });
 }
 
+/**
+ * Срок одной попытки к Firecrawl до ответа. Свой срок у Firecrawl в SDK — 60 с, и он отменяет запрос без причины
+ * (маршрут видит отмену вызывающим и не переключает). Поэтому у попытки свой срок короче: зависший основной сменяется
+ * запасным, и тому остаётся время. Обычный снимок страницы приходит за 5–15 с.
+ */
+export const FIRECRAWL_ATTEMPT_TIMEOUT_MS = 25_000;
+
+/**
+ * `fetch` Firecrawl через маршрут с запасным путём. Запросы Firecrawl — только чтение страниц (снимок, текст): повтор
+ * через запасной ничего не делает дважды, кроме оплаты снимка, поэтому повторяется и оборванный, и зависший запрос.
+ */
+export function firecrawlFetch(route: ProxyRoute, attemptTimeoutMs = FIRECRAWL_ATTEMPT_TIMEOUT_MS) {
+  return (base?: typeof globalThis.fetch) => route.fetchVia(base, { isReplaySafe: () => true, attemptTimeoutMs });
+}
+
 /** Просмотр из окружения: без `FIRECRAWL_API_KEY` смотреть ссылки нечем — `null`. */
 export function personLinkFromEnv(
   env: Record<string, string | undefined>,
@@ -33,9 +49,11 @@ export function personLinkFromEnv(
   if (!apiKey) return null;
   const baseUrl = optionalEnv("FIRECRAWL_BASE_URL", env);
   const proxyToken = optionalEnv("PROXY_TOKEN", env);
+  const route = proxyRouteFromEnv(env, "FIRECRAWL_BASE_URL");
   const firecrawl = createFirecrawlServices({
     apiKey,
     ...(baseUrl && { baseUrl, ...(proxyToken && { headers: { "X-Proxy-Token": proxyToken } }) }),
+    ...(route && { fetch: firecrawlFetch(route)() }),
   });
   return createConsultantPersonLink({ screenshots: firecrawl.screenshots, storage });
 }
