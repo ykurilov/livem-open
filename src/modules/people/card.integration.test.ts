@@ -39,7 +39,8 @@ it("карточка: поля, факты, прохождения с итого
       { id: "offer", name: "Предложение", instruction: "Предложи шаг", transitionCondition: "Выбрал шаг", startDay: null, isSale: false },
     ],
   });
-  await say(user, `/start ${second.code}`, second.code);
+  await kit.send(user, `/start ${second.code}`, { startCode: second.code, entryParams: { utm_source: "vk", campaign: "<b>123</b>" } });
+  await kit.drain();
 
   const person = await kit.personOf(user);
   const hasCourse = await createField(kit.db, { name: "Есть свой курс", type: "boolean", description: "" });
@@ -61,10 +62,12 @@ it("карточка: поля, факты, прохождения с итого
   // Новые прохождения сверху
   const [webinar, course] = card!.passages;
   expect(webinar).toMatchObject({ leadMagnetName: "Вебинар", status: "active", stageName: "Знакомство", summary: null });
+  expect(webinar!.entryParams).toEqual({ utm_source: "vk", campaign: "<b>123</b>" });
   expect(course).toMatchObject({
     leadMagnetName: "Курс за неделю",
     stageName: null, // разговор из одной ноды — без этапа
     linkLabel: null,
+    entryParams: {},
     status: "completed",
     summary: { goal: "Цель", stuckAt: "Застрял", chosenStep: "Созвон" },
   });

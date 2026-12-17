@@ -63,7 +63,7 @@ export default async function SourcesPage({ searchParams }: { searchParams: Prom
   const view = sourcesViewFromSearchParams(await searchParams, new Date());
   const { db } = getDatabase();
   const [options, report] = await Promise.all([
-    listPeopleFilterOptions(db),
+    listPeopleFilterOptions(db, { entryParams: false }),
     sourcesReport(db, { sinceDay: view.sinceDay, ...(view.leadMagnetId && { leadMagnetId: view.leadMagnetId }) }),
   ]);
 
@@ -99,7 +99,7 @@ export default async function SourcesPage({ searchParams }: { searchParams: Prom
         />
         <p className="text-[length:var(--yk-text-small-size)] text-[var(--yk-muted)]">
           Чтобы видеть, какая реклама приводит людей, давайте каждому объявлению свою ссылку с меткой: «Лидмагниты» → лидмагнит →
-          «Публикация» → «Ссылки с метками». Обычные utm-метки здесь не считаются.
+          «Публикация» → «Ссылки с метками». Параметры рекламы, например utm-метки, в этом отчёте не считаются: людей по ним найдёт фильтр в списке людей.
         </p>
         <p className="text-[length:var(--yk-text-small-size)] text-[var(--yk-muted)]">
           Человек засчитывается ссылке, по которой впервые начал лидмагнит: «Начать заново» и возврат через меню нового прихода

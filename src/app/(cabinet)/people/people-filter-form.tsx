@@ -12,6 +12,8 @@ import { ALL_PEOPLE_PARAM, searchParamsFromFilter } from "./filter-url";
 import { PASSAGE_STATUS_LABELS } from "./status-labels";
 
 const ANY = "any";
+/** «Любые параметры»: «*» не бывает ключом параметра рекламы (ключ — латиница, цифры, `_.-`), а «any» — бывает. */
+const ANY_ENTRY_PARAM = "*";
 /** Пункт списка для условия с несколькими вариантами: форма выбирает один, а условие из ссылки или черновика держит все. */
 const SEVERAL_OPTIONS = "several";
 
@@ -19,6 +21,9 @@ const SEVERAL_OPTIONS = "several";
 const FILTER_SELECT_WIDTH = "w-full sm:w-52";
 
 const single = (list: readonly string[] | undefined) => list?.[0] ?? ANY;
+
+/** Пара параметра рекламы, которую правит форма: первая из фильтра. Остальные пары из ссылки держатся до «Сбросить». */
+const firstEntryParam = (filter: PeopleFilter) => filter.entryParams?.[0] ?? { key: ANY_ENTRY_PARAM, value: "" };
 
 /**
  * `basePath` — страница, куда ведёт фильтр (по умолчанию «Люди»; рассылки выбирают получателей той же формой).
@@ -43,6 +48,8 @@ export function PeopleFilterForm(props: {
   const [leadMagnetId, setLeadMagnetId] = useState(single(props.filter.leadMagnetIds));
   const [linkId, setLinkId] = useState(single(props.filter.linkIds));
   const [status, setStatus] = useState(single(props.filter.statuses));
+  const [entryParam, setEntryParam] = useState(() => firstEntryParam(props.filter));
+  const [entryParamSearch, setEntryParamSearch] = useState(props.filter.entryParamSearch ?? "");
   const [conditions, setConditions] = useState<DraftCondition[]>(() => (props.filter.fieldConditions ?? []).map(toDraft));
   const [nextKey, setNextKey] = useState(conditions.length);
   // Ошибки ввода по ключу условия; правка поля снимает свою ошибку
@@ -60,6 +67,8 @@ export function PeopleFilterForm(props: {
       setLeadMagnetId(single(props.filter.leadMagnetIds));
       setLinkId(single(props.filter.linkIds));
       setStatus(single(props.filter.statuses));
+      setEntryParam(firstEntryParam(props.filter));
+      setEntryParamSearch(props.filter.entryParamSearch ?? "");
       const fresh = (props.filter.fieldConditions ?? []).map(toDraft);
       setConditions(fresh);
       setNextKey(fresh.length);
@@ -70,8 +79,22 @@ export function PeopleFilterForm(props: {
   const activeFilters =
     [props.filter.botIds, props.filter.leadMagnetIds, props.filter.linkIds, props.filter.statuses].filter((list) => list?.length).length +
     (props.filter.fieldConditions?.length ?? 0) +
+    (props.filter.entryParams?.length ?? 0) +
+    (props.filter.entryParamSearch ? 1 : 0) +
     (props.filter.arrival ? 1 : 0);
   const fieldById = new Map(props.fields.map((field) => [field.id, field]));
+  // Ключ и значение из ссылки могли уйти из частых: список их всё равно показывает
+  const withCurrent = (values: string[], current: string) => (current && !values.includes(current) ? [current, ...values] : values);
+  const entryParamKeys = withCurrent(
+    props.options.entryParams.map((option) => option.key),
+    entryParam.key === ANY_ENTRY_PARAM ? "" : entryParam.key,
+  );
+  const entryParamValues = withCurrent(
+    props.options.entryParams.find((option) => option.key === entryParam.key)?.values ?? [],
+    entryParam.value,
+  );
+  const chooseEntryParamKey = (key: string) =>
+    setEntryParam({ key, value: key === ANY_ENTRY_PARAM ? "" : (props.options.entryParams.find((option) => option.key === key)?.values[0] ?? "") });
 
   const choose = (options: SelectOption[], anyLabel: string) => [{ value: ANY, label: anyLabel }, ...options];
   const update = (key: number, change: Partial<DraftCondition>) => {
@@ -100,6 +123,11 @@ export function PeopleFilterForm(props: {
       linkIds: pick(linkId),
       statuses: pick(status) as PassageStatus[] | undefined,
       fieldConditions,
+      entryParams: [
+        ...(entryParam.key !== ANY_ENTRY_PARAM && entryParam.value ? [entryParam] : []),
+        ...(props.filter.entryParams?.slice(1) ?? []),
+      ],
+      ...(entryParamSearch.trim() && { entryParamSearch: entryParamSearch.trim() }),
       // Приход из «Откуда пришли» в форме не выбирается: он держится, пока фильтр не сброшен
       ...(props.filter.arrival && { arrival: props.filter.arrival }),
     };
@@ -136,6 +164,8 @@ export function PeopleFilterForm(props: {
     setLeadMagnetId(ANY);
     setLinkId(ANY);
     setStatus(ANY);
+    setEntryParam({ key: ANY_ENTRY_PARAM, value: "" });
+    setEntryParamSearch("");
     setConditions([]);
     setConditionErrors({});
     setSubmittedFilterKey("");
@@ -197,6 +227,34 @@ export function PeopleFilterForm(props: {
             Object.entries(PASSAGE_STATUS_LABELS).map(([value, label]) => ({ value, label })),
             "Любой статус",
           )}
+        />
+      </div>
+
+      <div className="flex flex-wrap gap-[var(--yk-space-4)]">
+        <Select
+          aria-label="Параметр рекламы"
+          className={FILTER_SELECT_WIDTH}
+          value={entryParam.key}
+          onValueChange={chooseEntryParamKey}
+          options={[{ value: ANY_ENTRY_PARAM, label: "Любые параметры" }, ...entryParamKeys.map((key) => ({ value: key, label: key }))]}
+        />
+        {entryParam.key !== ANY_ENTRY_PARAM ? (
+          <Select
+            aria-label="Значение параметра"
+            className={FILTER_SELECT_WIDTH}
+            placeholder="Выберите значение"
+            value={entryParam.value}
+            onValueChange={(value) => setEntryParam((current) => ({ ...current, value }))}
+            options={entryParamValues.map((value) => ({ value, label: value }))}
+          />
+        ) : null}
+        <Input
+          aria-label="Поиск по параметрам рекламы"
+          placeholder="Поиск по параметрам рекламы"
+          className="w-full sm:w-72"
+          maxLength={200}
+          value={entryParamSearch}
+          onChange={(event) => setEntryParamSearch(event.target.value)}
         />
       </div>
 

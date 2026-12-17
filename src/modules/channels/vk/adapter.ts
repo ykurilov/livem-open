@@ -9,6 +9,7 @@ import type {
   ParsedWebhook,
   SendResult,
 } from "../channel";
+import { entryParamsFromRefSource, hasEntryParams } from "../../entry-params";
 import { loadImage } from "../image-source";
 import { followUpChunks, splitText } from "../split-text";
 import { alphanumericSecret, secretsMatch } from "../webhook-secret";
@@ -532,14 +533,19 @@ function eventsFromCallback(event: VkCallbackEvent, botId: string): ChannelEvent
     const message = object.message;
     // Только личные сообщения от человека: беседы (peer_id от 2 000 000 000), исходящие и сообщения от сообществ — нет
     if (message.out === 1 || message.from_id <= 0 || message.peer_id !== message.from_id) return [];
-    const startCode = message.ref || message.ref_source || undefined;
+    // `ref` — код лидмагнита; `ref_source` — параметры рекламы (`utm_source=vk;campaign=123`). Старые ссылки кладут код
+    // в оба поля, а кто-то — только в `ref_source`: без `=` это по-прежнему код
+    const refSource = message.ref_source || undefined;
+    const sourceParams = refSource ? entryParamsFromRefSource(refSource) : null;
+    const startCode = message.ref || (sourceParams ? undefined : refSource) || undefined;
+    const entryParams = hasEntryParams(sourceParams) ? sourceParams : undefined;
     const attachment = attachmentOf(message);
     const imageRef = photoUrlOf(message);
     let text = message.text ?? "";
     // Кнопка «Начать» без ссылки с кодом — то же, что голый /start в Telegram
     if (!startCode && isStartButton(message.payload)) text = "/start";
     // Переход по ссылке с кодом без текста — тоже начало разговора: теряем сообщение только если нет ни текста, ни кода, ни вложения
-    if (!text && !attachment && startCode) text = "/start";
+    if (!text && !attachment && (startCode || entryParams)) text = "/start";
     if (!text && !attachment) return [];
     return [
       {
@@ -550,6 +556,7 @@ function eventsFromCallback(event: VkCallbackEvent, botId: string): ChannelEvent
         ...(attachment && { attachment }),
         ...(imageRef && { imageRef }),
         ...(startCode && { startCode }),
+        ...(entryParams && { entryParams }),
       },
     ];
   }

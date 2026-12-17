@@ -123,6 +123,8 @@ export interface PageAddress {
   resume: string | null;
   fromNotification: boolean;
   fromHomeScreen: boolean;
+  /** Параметры рекламы из адреса (`utm_source=vk`), без служебных: сохраняются у прихода. */
+  entryParams: Array<[string, string]>;
 }
 
 /**
@@ -132,16 +134,18 @@ export interface PageAddress {
 export function pageTransport(code: string, takeAddress: () => PageAddress, onResumed: () => void): WebChatTransport {
   // Адрес чистится при первом входе, а признак нужен и повтору входа после сбоя сети
   let fromNotification = false;
+  let entryParams: Array<[string, string]> | null = null;
   return {
     ...rememberedEntry(async () => {
       const address = takeAddress();
       fromNotification ||= address.fromNotification;
+      entryParams ??= address.entryParams;
       const { resume, fromHomeScreen } = address;
       const response = await fetch("/api/web-chat/session", {
         method: "POST",
         headers: { "content-type": "application/json" },
         // Открыта нажатием на уведомление (`NOTIFICATION_PARAM`) или значком: законченная программа по ним заново не начинается
-        body: JSON.stringify({ code, resume, timeZone: timeZone(), fromNotification, fromHomeScreen }),
+        body: JSON.stringify({ code, resume, timeZone: timeZone(), fromNotification, fromHomeScreen, entryParams }),
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       }).catch(() => null);
       const body = (await response?.json().catch(() => null)) as { pushKey?: string | null; error?: string; current?: CurrentChat } | null;

@@ -376,6 +376,33 @@ describe("веб-чат лидмагнита", () => {
     expect(oddPerson!.timeZone).toBeNull();
   });
 
+  it("параметры рекламы из адреса сохраняются у прихода, служебные и мусор — нет; повторное открытие их не меняет", async () => {
+    const lead = await kit.publish();
+    const opened = await openWebChat(deps, {
+      token: null,
+      code: lead.code,
+      address,
+      entryParams: [["utm_source", "vk"], ["click", "42"], ["from", "notification"], ["resume", "x"], ["bad key", "1"], "мусор"],
+    });
+    if (opened.kind !== "opened") throw new Error(opened.kind);
+    await kit.drain();
+    const passageOf = async () => {
+      const [person] = await kit.db.select().from(people).where(eq(people.externalUserId, opened.visitorId));
+      return kit.db.select().from(passages).where(eq(passages.personId, person!.id));
+    };
+    expect((await passageOf()).map((row) => row.entryParams)).toEqual([{ utm_source: "vk", click: "42" }]);
+
+    await openWebChat(deps, { token: opened.token, code: lead.code, address, entryParams: [["utm_source", "other"]] });
+    await kit.drain();
+    expect((await passageOf()).map((row) => row.entryParams)).toEqual([{ utm_source: "vk", click: "42" }]);
+  });
+
+  it("параметры не тем видом (не список пар) — чат открывается, параметров нет", async () => {
+    const lead = await kit.publish();
+    const opened = await openWebChat(deps, { token: null, code: lead.code, address, entryParams: { utm_source: "vk" } });
+    expect(opened.kind).toBe("opened");
+  });
+
   it("лидмагнит сняли с публикации — свой посетитель открывает переписку, новый и чужой — нет", async () => {
     const lead = await kit.publish({ name: "Курс по йоге" });
     const opened = await open(lead.code);

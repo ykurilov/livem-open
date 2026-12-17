@@ -6,11 +6,19 @@ export { searchParamsFromFilter } from "./filter-url";
 
 export type SearchParams = Record<string, string | string[] | undefined>;
 
+/** `param=ключ=значение`: ключ без «=», значение — всё после первого «=». Без «=» — испорченный фильтр. */
+function entryParamFromSearchParam(param: string): { key: string; value: string } {
+  const separator = param.indexOf("=");
+  if (separator < 0) throw new InvalidPeopleFilterError("Параметр рекламы в адресе без «=».");
+  return { key: param.slice(0, separator), value: param.slice(separator + 1) };
+}
+
 const list = (value: string | string[] | undefined) => (value === undefined ? [] : Array.isArray(value) ? value : [value]);
 
 /**
  * Фильтр базы из адреса страницы: `bot`, `lead`, `link`, `status`, `fields` (условия по полям в JSON);
- * приход из «Откуда пришли» — `arrivedLead`, `arrivedLink` (`none` — без ссылки), `arrivedSince`.
+ * приход из «Откуда пришли» — `arrivedLead`, `arrivedLink` (`none` — без ссылки), `arrivedSince`;
+ * параметры рекламы — `param=ключ=значение` (повторяется) и `paramSearch`.
  */
 export function filterFromSearchParams(params: SearchParams): { filter: PeopleFilter; error?: string } {
   try {
@@ -22,6 +30,8 @@ export function filterFromSearchParams(params: SearchParams): { filter: PeopleFi
       linkIds: list(params.link),
       statuses: list(params.status),
       ...(fields && { fieldConditions: JSON.parse(fields) }),
+      entryParams: list(params.param).map(entryParamFromSearchParam),
+      entryParamSearch: list(params.paramSearch)[0],
       ...(arrivedLead !== undefined && {
         arrival: {
           leadMagnetId: arrivedLead,

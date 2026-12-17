@@ -458,7 +458,10 @@ describe("переход из веб-чата в мессенджер", () => {
     const messenger = await kit.personOf("tg-oleg");
     const { token, code, lead } = await offered();
     const webId = await webPersonId(token);
-    await kit.db.update(passages).set({ status: "completed", endedAt: kit.clock.now(), nextReminderAt: null }).where(eq(passages.personId, webId));
+    await kit.db
+      .update(passages)
+      .set({ status: "completed", endedAt: kit.clock.now(), nextReminderAt: null, entryParams: { utm_source: "vk" } })
+      .where(eq(passages.personId, webId));
 
     await pressStart("tg-oleg", code);
     expect((await kit.personOf("tg-oleg"))?.id).toBe(messenger!.id);
@@ -468,6 +471,8 @@ describe("переход из веб-чата в мессенджер", () => {
     expect(handoff?.takenAt).toBeNull();
     // Как ссылка лидмагнита в боте: его разговор у человека мессенджера
     expect((await kit.passagesOf("tg-oleg")).map((row) => row.leadMagnetId)).toContain(lead.leadMagnetId);
+    // Параметры рекламы веб-прихода едут вместе с ним
+    expect((await kit.passagesOf("tg-oleg")).find((row) => row.leadMagnetId === lead.leadMagnetId)?.entryParams).toEqual({ utm_source: "vk" });
   });
 
   it("бот, куда перешёл человек, удалён — перехода нет: веб-чат снова принимает сообщения, прежняя переписка на месте", async () => {

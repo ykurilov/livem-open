@@ -110,6 +110,12 @@ function PassageCard({ passage }: { passage: PersonCardPassage }) {
           {passage.leadMagnetName}
           <Badge variant={PASSAGE_STATUS_BADGES[passage.status]}>{PASSAGE_STATUS_LABELS[passage.status]}</Badge>
           {passage.linkLabel ? <Badge variant="neutral">метка: {passage.linkLabel}</Badge> : null}
+          {/* Параметры рекламы — чужой текст: только как текст, React его экранирует */}
+          {Object.entries(passage.entryParams).map(([key, value]) => (
+            <Badge key={key} variant="neutral" className="max-w-full break-all">
+              {key} = {value}
+            </Badge>
+          ))}
         </CardTitle>
       </CardHeader>
       <CardContent className="flex flex-col gap-[var(--yk-space-4)]">

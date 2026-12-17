@@ -4,6 +4,7 @@ import { boolean, date, index, integer, jsonb, numeric, text, timestamp, uniqueI
 import type { AttachmentKind, ContactSource } from "../channels/channel";
 import { bots } from "../channels/schema";
 import type { DialogSummary, PassageSideTasks, SaleAnswer, StageHistoryEntry } from "../consultant/schema";
+import type { EntryParams } from "../entry-params";
 import { entryLinks, leadMagnets, leadMagnetVersions } from "../lead-magnets/schema";
 import { people } from "../people/schema";
 import { appSchema } from "../platform/app-schema";
@@ -27,6 +28,8 @@ export const passages = appSchema.table(
       .notNull()
       .references(() => leadMagnetVersions.id),
     entryLinkId: uuid("entry_link_id").references(() => entryLinks.id),
+    /** Параметры рекламной ссылки этого прихода (`utm_source=vk`): фильтр и поиск «Аудитории». Консультанту не идут. */
+    entryParams: jsonb("entry_params").$type<EntryParams>().notNull().default({}),
     /** Чат SDK; его владелец — человек (`people.id`), кроме чатов из склеенной записи (`chatOwnerId`). */
     chatId: text("chat_id").notNull(),
     /**
@@ -125,6 +128,10 @@ export const passages = appSchema.table(
     // Подмётчик покупок: оплачено, но не поздравлено; пора напомнить, но не напомнили
     index("passages_purchase_uncongratulated").on(table.purchasedAt).where(sql`${table.purchaseCongratulatedAt} is null`),
     index("passages_payment_reminder_due").on(table.paymentReminderDueAt).where(sql`${table.paymentReminderSentAt} is null`),
+    // Фильтр «Аудитории» «параметр = значение» (`entry_params @> …`)
+    index("passages_entry_params").using("gin", table.entryParams.op("jsonb_path_ops")),
+    // Варианты фильтра «Людей»: только свежие приходы с параметрами, без чтения остальных
+    index("passages_with_entry_params").on(table.startedAt).where(sql`${table.entryParams} <> '{}'::jsonb`),
   ],
 );
 
@@ -179,6 +186,8 @@ export const inboundMessages = appSchema.table(
     /** Фото уже лежит во вложениях чата работника (id вложения SDK): повтор хода не скачивает его снова. */
     imageAttachmentId: text("image_attachment_id"),
     startCode: text("start_code"),
+    /** Параметры рекламной ссылки, пришедшие с событием (ВК — `ref_source`, веб-чат — адрес страницы); начало прохождения переносит их в него. */
+    entryParams: jsonb("entry_params").$type<EntryParams>(),
     /** Кнопка: что в ней зашито и id нажатия для ответа мессенджеру. */
     buttonPayload: text("button_payload"),
     callbackId: text("callback_id"),

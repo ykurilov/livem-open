@@ -18,7 +18,9 @@ import { passagesAfterStartOver, startConversationsOver } from "../conversations
 import { getVersion } from "../lead-magnets";
 import { findEntryLinkByCode } from "../lead-magnets/links";
 import { entryLinks, leadMagnets, leadMagnetVersions } from "../lead-magnets/schema";
+import { entryParamsFromPairs, hasEntryParams } from "../entry-params";
 import { parseLabeledStartPayload } from "../lead-magnets/start-payload";
+import { WEB_CHAT_SERVICE_PARAMS } from "./service-params";
 import { people } from "../people/schema";
 import type { Clock } from "../platform/clock";
 import type { TokenCipher } from "../platform/crypto";
@@ -219,6 +221,8 @@ export async function openWebChat(
     fromNotification?: boolean;
     /** Страницу открыли значком на экране «Домой»: человек возвращается к переписке, а не переходит по ссылке. */
     fromHomeScreen?: boolean;
+    /** Пары `[ключ, значение]` из адреса страницы, как прислал браузер: проверяются здесь, служебные отбрасываются. */
+    entryParams?: unknown;
   },
 ): Promise<WebChatOpened> {
   const now = deps.clock.now();
@@ -278,6 +282,7 @@ export async function openWebChat(
     // Записи нет, а переход был — бот мессенджера удалён: старт новой записи не совпадает с самым первым
     const latest = history?.latest?.id ?? (person ? null : await lastTakenHandoffId(deps.db, visitor.id)) ?? "none";
     const since = continuing ? `${latest}:${continuing.passageId}:${continuing.since?.getTime() ?? 0}` : latest;
+    const entryParams = entryParamsFromPairs(input.entryParams, { skip: WEB_CHAT_SERVICE_PARAMS });
     const start: ChannelEvent = {
       type: "message",
       dedupeKey: `web-start:${visitor.id}:${target.leadMagnetId}:${since}:${person?.conversationsResetAt?.getTime() ?? 0}`,
@@ -285,6 +290,7 @@ export async function openWebChat(
       userName: webVisitorName(visitor.id),
       text: `/start ${code}`,
       startCode: code,
+      ...(hasEntryParams(entryParams) && { entryParams }),
     };
     if ((await acceptChannelEvents(deps, bot.id, [start], { receivedAt: now })) === "retry")
       return { kind: "retry", token, issued: issuedToken !== null, error: "Не получилось начать разговор. Попробуйте снова через минуту." };

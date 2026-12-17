@@ -6,6 +6,7 @@ import type { HeadlessConsultant } from "../consultant/headless-turn";
 import { loadLeadMagnetFlow } from "../flows/runtime";
 import { findEntryLinkByCode, getVersion, type LeadMagnetSettings } from "../lead-magnets";
 import { ensurePayloadEntryLink, type EntryLink } from "../lead-magnets/links";
+import { hasEntryParams, normalizeEntryParams, type EntryParams } from "../entry-params";
 import { ENTRY_LABEL_SEPARATOR, parseLabeledStartPayload, START_PAYLOAD_LIMIT } from "../lead-magnets/start-payload";
 import { markPersonBlocked, markPersonUnblocked, people, upsertPerson, type Person } from "../people";
 import type { Clock } from "../platform/clock";
@@ -124,6 +125,7 @@ export async function routeInboundMessage(deps: RouterDependencies, inboundMessa
         endFlow: (input) => void flowEnds.push(input),
       });
       if ("reopen" in decision) return decision;
+      await addEntryParamsToPassage(tx, person.id, decision.passageId, inbound.entryParams);
       const [updated] = await tx
         .update(inboundMessages)
         .set({ personId: person.id, processedAt: now, flowEnds, ...decision })
@@ -297,7 +299,8 @@ async function decide(
       if (previous) entryLinkId = previous.entryLinkId ?? undefined;
       else if (target.payloadLabel) entryLinkId = (await ensurePayloadEntryLink(tx, target.payloadMain, target.payloadLabel)).id;
     }
-    return startPassage(tx, deps, { person, now, privacyPolicyUrl: input.privacyPolicyUrl, ...target, entryLinkId, withText });
+    const entryParams = target.entryParams ?? normalizeEntryParams(inbound.entryParams);
+    return startPassage(tx, deps, { person, now, privacyPolicyUrl: input.privacyPolicyUrl, ...target, entryLinkId, entryParams, withText });
   };
 
   // Автоответ — раз в сутки и не в день ручного ответа эксперта
@@ -414,6 +417,27 @@ async function decide(
   return { route: "inbox", autoreply: await autoreplyToday() };
 }
 
+/**
+ * Параметры рекламы входящего — к приходу, который продолжается: второй клик посреди разговора, возврат после конца.
+ * Новые пары дописываются, уже записанные значения не меняются, предел пар — тот же. Приход решения или последний
+ * приход человека; приходов нет — параметры остаются только у входящего. Новое прохождение их уже записало — без изменений.
+ */
+async function addEntryParamsToPassage(tx: DatabaseExecutor, personId: string, passageId: string | undefined, raw: unknown) {
+  const added = normalizeEntryParams(raw);
+  if (!hasEntryParams(added)) return;
+  const [passage] = await tx
+    .select({ id: passages.id, entryParams: passages.entryParams })
+    .from(passages)
+    .where(passageId ? eq(passages.id, passageId) : eq(passages.personId, personId))
+    .orderBy(desc(passages.startedAt), desc(passages.id))
+    .limit(1)
+    .for("update");
+  if (!passage) return;
+  const merged = normalizeEntryParams({ ...passage.entryParams, ...Object.fromEntries(Object.entries(added).filter(([key]) => !Object.hasOwn(passage.entryParams, key))) });
+  if (Object.keys(merged).length !== Object.keys(passage.entryParams).length)
+    await tx.update(passages).set({ entryParams: merged }).where(eq(passages.id, passage.id));
+}
+
 /** Опубликованный снимок лидмагнита велит продолжать разговор с вернувшимся после конца. */
 async function targetContinues(tx: DatabaseExecutor, target: { snapshotId: string }): Promise<boolean> {
   return snapshotContinues((await getVersion(tx, target.snapshotId))?.settings);
@@ -421,15 +445,21 @@ async function targetContinues(tx: DatabaseExecutor, target: { snapshotId: strin
 
 /** Лидмагнит разговора, из которого показан переход, с источником этого разговора. Снят с публикации — `null`. */
 async function handoffTarget(tx: DatabaseExecutor, passageId: string): Promise<PayloadStartTarget | null> {
-  const [passage] = await tx.select({ leadMagnetId: passages.leadMagnetId, entryLinkId: passages.entryLinkId }).from(passages).where(eq(passages.id, passageId));
+  const [passage] = await tx
+    .select({ leadMagnetId: passages.leadMagnetId, entryLinkId: passages.entryLinkId, entryParams: passages.entryParams })
+    .from(passages)
+    .where(eq(passages.id, passageId));
   const published = passage && (await findPublishedTarget(tx, passage.leadMagnetId));
   if (!published) return null;
-  return { ...published, ...(passage.entryLinkId && { entryLinkId: passage.entryLinkId }) };
+  // Параметры рекламы веб-прихода едут в мессенджер вместе с меткой
+  return { ...published, ...(passage.entryLinkId && { entryLinkId: passage.entryLinkId }), entryParams: passage.entryParams };
 }
 
 export interface PayloadStartTarget extends StartTarget {
   payloadMain?: EntryLink;
   payloadLabel?: string | null;
+  /** Параметры рекламы, которые приход берёт не из входящего, а отсюда (переход из веб-чата). */
+  entryParams?: EntryParams;
 }
 
 /** Опубликованный лидмагнит по коду ссылки (с меткой или без); неизвестный код или снятый лидмагнит — `null`. */
@@ -455,7 +485,7 @@ export async function publishedByCode(tx: DatabaseExecutor, code: string): Promi
 async function startPassage(
   tx: DatabaseExecutor,
   deps: RouterDependencies,
-  input: StartTarget & { person: Person; now: Date; privacyPolicyUrl: string | null; withText?: boolean },
+  input: StartTarget & { person: Person; now: Date; privacyPolicyUrl: string | null; withText?: boolean; entryParams?: EntryParams },
 ): Promise<Decision> {
   const snapshot = await getVersion(tx, input.snapshotId);
   if (!snapshot) throw new Error(`Снимок ${input.snapshotId} не найден`);
@@ -472,6 +502,7 @@ async function startPassage(
       leadMagnetId: input.leadMagnetId,
       snapshotId: input.snapshotId,
       entryLinkId: input.entryLinkId ?? null,
+      entryParams: input.entryParams ?? {},
       chatId,
       lastPersonMessageAt: input.now,
       // Отметка программы для отчёта «Программа»; дни, касания и ночь ведёт сценарий SDK

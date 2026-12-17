@@ -1,5 +1,6 @@
 // Общий интерфейс мессенджера. Остальной код знает только эти типы (конституция II).
 
+import type { EntryParams } from "../entry-params";
 import type { ImageLoadResult } from "./image-source";
 
 /** `web` — веб-чат лидмагнита на нашей странице `/c/<код>`: без мессенджера и без бота эксперта. */
@@ -52,6 +53,8 @@ export type ChannelEvent =
       imageRef?: string;
       /** `/start <код>`, `ref`, `bot_started.payload` */
       startCode?: string;
+      /** Параметры рекламной ссылки (ВК — `ref_source`, веб-чат — адрес страницы), уже проверенные (`entry-params`). */
+      entryParams?: EntryParams;
     }
   | { type: "button"; dedupeKey: string; userId: string; callbackId: string; payload: string }
   | { type: "blocked"; dedupeKey: string; userId: string }

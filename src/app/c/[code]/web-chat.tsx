@@ -7,6 +7,7 @@ import dynamic from "next/dynamic";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { WebChatElsewhere, WebChatHandoffState, WebChatItem } from "@/modules/web-chat/web-chat";
 import { webChatVoiceChatId } from "@/modules/voice/access";
+import { entryPairsOfSearch, searchWithoutServiceParams } from "@/modules/web-chat/service-params";
 import { readStorage, removeStorage, writeStorage } from "@/ui/web-chat/browser-storage";
 import { pageTransport, REQUEST_TIMEOUT_MS, type PageAddress } from "@/ui/web-chat/transport";
 import { useWebChat } from "@/ui/web-chat/use-web-chat";
@@ -221,10 +222,14 @@ function takeAddress(code: string): PageAddress {
   const params = new URLSearchParams(window.location.search);
   const fromAddress = params.get("resume");
   const fromNotification = params.get("from") === "notification";
-  if (params.has("resume") || params.has("from")) window.history.replaceState(null, "", window.location.pathname);
-  if (!isStandalone()) return { resume: null, fromNotification, fromHomeScreen: false };
+  // Параметры рекламы читаются до очистки адреса
+  const entryParams = entryPairsOfSearch(window.location.search);
+  // Служебные параметры убираются, параметры рекламы остаются в адресе
+  if (params.has("resume") || params.has("from"))
+    window.history.replaceState(null, "", window.location.pathname + searchWithoutServiceParams(window.location.search) + window.location.hash);
+  if (!isStandalone()) return { resume: null, fromNotification, fromHomeScreen: false, entryParams };
   if (fromAddress) writeStorage(PENDING_RESUME_KEY + code, fromAddress);
-  return { resume: fromAddress ?? readStorage(PENDING_RESUME_KEY + code), fromNotification, fromHomeScreen: true };
+  return { resume: fromAddress ?? readStorage(PENDING_RESUME_KEY + code), fromNotification, fromHomeScreen: true, entryParams };
 }
 
 /** Подписка этого браузера (новая или прежняя) — на сервер; сбой — исключение. */

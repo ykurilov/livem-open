@@ -15,6 +15,8 @@ export function searchParamsFromFilter(filter: PeopleFilter, page = 1): URLSearc
   for (const id of filter.linkIds ?? []) params.append("link", id);
   for (const status of filter.statuses ?? []) params.append("status", status);
   if (filter.fieldConditions?.length) params.set("fields", JSON.stringify(filter.fieldConditions));
+  for (const { key, value } of filter.entryParams ?? []) params.append("param", `${key}=${value}`);
+  if (filter.entryParamSearch) params.set("paramSearch", filter.entryParamSearch);
   if (filter.arrival) {
     params.set("arrivedLead", filter.arrival.leadMagnetId);
     params.set("arrivedLink", filter.arrival.linkId ?? ARRIVED_WITHOUT_LINK);

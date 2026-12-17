@@ -375,6 +375,55 @@ describe("разбор вебхука: сообщения", () => {
     expect(event).toMatchObject({ startCode: "Zz9Yy8Xx" });
   });
 
+  describe("параметры рекламы в ref_source", () => {
+    const withRef = (ref: string | undefined, refSource: string | undefined, text = "Начать") => ({
+      ...events.startWithRef,
+      object: { ...events.startWithRef.object, message: { ...events.startWithRef.object.message, ref, ref_source: refSource, text } },
+    });
+
+    it("ref — код лидмагнита, ref_source — пары «ключ=значение»", async () => {
+      const [event] = await eventsOf(withRef("Ab3dE5gH__ad_campaign__video_01", "utm_source=vk;campaign=123;banner=456"));
+      expect(event).toMatchObject({
+        startCode: "Ab3dE5gH__ad_campaign__video_01",
+        entryParams: { utm_source: "vk", campaign: "123", banner: "456" },
+      });
+    });
+
+    it("закодированный ref_source раскодируется", async () => {
+      const [event] = await eventsOf(withRef("Ab3dE5gH", "utm_source%3Dvk%26campaign%3D123"));
+      expect(event).toMatchObject({ startCode: "Ab3dE5gH", entryParams: { utm_source: "vk", campaign: "123" } });
+    });
+
+    it("старая ссылка ref=<код>&ref_source=<код> — без параметров", async () => {
+      const [event] = await eventsOf(withRef("Ab3dE5gH", "Ab3dE5gH"));
+      expect(event).toMatchObject({ startCode: "Ab3dE5gH" });
+      expect(event).not.toHaveProperty("entryParams");
+    });
+
+    it("параметры без ref — сообщение без кода, но с параметрами", async () => {
+      const [event] = await eventsOf(withRef(undefined, "utm_source=vk"));
+      expect(event).toMatchObject({ type: "message", entryParams: { utm_source: "vk" } });
+      expect(event).not.toHaveProperty("startCode");
+    });
+
+    it("параметры без ref и без текста — сообщение не теряется", async () => {
+      const [event] = await eventsOf(withRef(undefined, "utm_source=vk", ""));
+      expect(event).toMatchObject({ type: "message", text: "/start", entryParams: { utm_source: "vk" } });
+    });
+
+    it("мусор в ref_source не мешает коду и не роняет разбор", async () => {
+      const garbage = `${"x".repeat(10_000)}=${"%".repeat(1000)};bad key=1;${"k=v;".repeat(500)}`;
+      const [event] = await eventsOf(withRef("Ab3dE5gH", garbage));
+      expect(event).toMatchObject({ type: "message", startCode: "Ab3dE5gH" });
+      expect(Object.keys((event as { entryParams?: object }).entryParams ?? {}).length).toBeLessThanOrEqual(20);
+    });
+
+    it("ни одной годной пары — поля параметров нет", async () => {
+      const [event] = await eventsOf(withRef("Ab3dE5gH", "bad key=1"));
+      expect(event).not.toHaveProperty("entryParams");
+    });
+  });
+
   it("ссылка с кодом и пустой текст (человек нажал «Начать» по ссылке) — сообщение не теряется: текст «/start», код сохранён", async () => {
     const withEmptyText = {
       ...events.startWithRef,

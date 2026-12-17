@@ -31,6 +31,7 @@ function inboundRow(botId: string, event: ChannelEvent): typeof inboundMessages.
         attachmentKind: event.attachment ?? null,
         imageRef: event.imageRef ?? null,
         startCode: event.startCode ?? null,
+        entryParams: event.entryParams ?? null,
       };
     case "button":
       return { ...base, buttonPayload: event.payload, callbackId: event.callbackId };

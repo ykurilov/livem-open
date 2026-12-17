@@ -407,3 +407,86 @@ describe("маршрутизация входящих", () => {
     });
   });
 });
+
+describe("параметры рекламы у прихода", () => {
+  it("второй клик посреди разговора дописывает новые пары к текущему приходу, записанные значения не меняются", async () => {
+    const lead = await kit.publish();
+    await kit.send(person, `/start ${lead.code}`, { startCode: lead.code, entryParams: { utm_source: "vk", campaign: "123" } });
+    await kit.drain();
+    await say("Привет");
+    await kit.send(person, `/start ${lead.code}`, { startCode: lead.code, entryParams: { utm_source: "other", banner: "7" } });
+    await kit.drain();
+    // Ссылка без кода (только параметры) посреди разговора — тоже к текущему приходу
+    await kit.send(person, "/start", { entryParams: { click: "99" } });
+    await kit.drain();
+
+    const rows = await kit.passagesOf(person);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.entryParams).toEqual({ utm_source: "vk", campaign: "123", banner: "7", click: "99" });
+  });
+
+  it("дописанные пары не выходят за предел пар у прихода", async () => {
+    const lead = await kit.publish();
+    const many = (prefix: string) => Object.fromEntries(Array.from({ length: 15 }, (_, i) => [`${prefix}${i}`, "1"]));
+    await kit.send(person, `/start ${lead.code}`, { startCode: lead.code, entryParams: many("a") });
+    await kit.drain();
+    await kit.send(person, `/start ${lead.code}`, { startCode: lead.code, entryParams: many("b") });
+    await kit.drain();
+
+    const params = (await kit.passagesOf(person))[0]!.entryParams;
+    expect(Object.keys(params)).toHaveLength(20);
+    expect(Object.keys(params).filter((key) => key.startsWith("a"))).toHaveLength(15);
+  });
+
+  it("вернулся с параметрами, а разговор уже закончился — пары дописываются к последнему приходу", async () => {
+    const lead = await kit.publish();
+    await kit.send(person, `/start ${lead.code}`, { startCode: lead.code, entryParams: { banner: "1" } });
+    await kit.drain();
+    await database.db.update(passages).set({ status: "completed", endedAt: new Date() }).where(eq(passages.personId, (await kit.personOf(person))!.id));
+    await kit.send(person, "/start", { entryParams: { banner: "2", click: "5" } });
+    await kit.drain();
+
+    const rows = await kit.passagesOf(person);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.entryParams).toEqual({ banner: "1", click: "5" });
+  });
+
+  it("человек без приходов пишет с параметрами — сообщение обрабатывается как обычно", async () => {
+    await kit.send(person, "/start", { entryParams: { banner: "1" } });
+    await kit.drain();
+    expect(await kit.passagesOf(person)).toHaveLength(0);
+    expect((await kit.inboundOf(person))[0]!.processedAt).not.toBeNull();
+  });
+
+  it("каждый приход — со своими параметрами", async () => {
+    const first = await kit.publish();
+    const second = await kit.publish();
+    await kit.send(person, `/start ${first.code}`, { startCode: first.code, entryParams: { banner: "1" } });
+    await kit.drain();
+    await kit.send(person, `/start ${second.code}`, { startCode: second.code, entryParams: { banner: "2" } });
+    await kit.drain();
+
+    const rows = await kit.passagesOf(person);
+    expect(rows.map((row) => row.entryParams)).toEqual([{ banner: "1" }, { banner: "2" }]);
+  });
+
+  it("без кода, лидмагнит по умолчанию — параметры тоже сохраняются; без параметров — пустой набор", async () => {
+    const lead = await kit.publish();
+    await database.db.update(bots).set({ noCodeMode: "default", defaultLeadMagnetId: lead.leadMagnetId }).where(eq(bots.id, kit.bot.id));
+    await kit.send(person, "/start", { entryParams: { utm_source: "vk" } });
+    await kit.drain();
+    expect((await kit.passagesOf(person))[0]!.entryParams).toEqual({ utm_source: "vk" });
+
+    const other = `user-${randomUUID().slice(0, 8)}`;
+    await kit.send(other, "/start");
+    await kit.drain();
+    expect((await kit.passagesOf(other))[0]!.entryParams).toEqual({});
+  });
+
+  it("параметры записываются у входящего", async () => {
+    const lead = await kit.publish();
+    await kit.send(person, `/start ${lead.code}`, { startCode: lead.code, entryParams: { click: "42" } });
+    await kit.drain();
+    expect((await kit.inboundOf(person))[0]!.entryParams).toEqual({ click: "42" });
+  });
+});

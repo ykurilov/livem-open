@@ -46,7 +46,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-const plainAddress = () => ({ resume: null, fromNotification: false, fromHomeScreen: false });
+const plainAddress = () => ({ resume: null, fromNotification: false, fromHomeScreen: false, entryParams: [] as Array<[string, string]> });
 
 describe("транспорт виджета на чужом сайте", () => {
   it("хранилище сайта запрещено — после входа сообщения уходят тем же посетителем, а не без токена", async () => {
@@ -122,7 +122,7 @@ describe("транспорт страницы чата", () => {
       () => {
         const fromNotification = new URLSearchParams(address).get("from") === "notification";
         address = "";
-        return { resume: null, fromNotification, fromHomeScreen: false };
+        return { resume: null, fromNotification, fromHomeScreen: false, entryParams: [] };
       },
       () => {},
     );
@@ -131,6 +131,33 @@ describe("транспорт страницы чата", () => {
     networkDown = false;
     expect(await transport.enter()).toMatchObject({ ok: true });
     expect(bodies.map((body) => body.fromNotification)).toEqual([true, true]);
+  });
+
+  it("параметры рекламы из адреса уходят при входе и при повторе после сбоя сети, хотя адрес уже очищен", async () => {
+    const bodies: Array<{ entryParams?: unknown }> = [];
+    let networkDown = true;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        bodies.push(JSON.parse(String(init?.body)));
+        if (networkDown) throw new TypeError("Failed to fetch");
+        return Response.json({ pushKey: null });
+      }),
+    );
+    let pairs: Array<[string, string]> = [["utm_source", "vk"]];
+    const transport = pageTransport(
+      "abc",
+      () => {
+        const entryParams = pairs;
+        pairs = [];
+        return { resume: null, fromNotification: false, fromHomeScreen: false, entryParams };
+      },
+      () => {},
+    );
+    expect(await transport.enter()).toMatchObject({ ok: false });
+    networkDown = false;
+    expect(await transport.enter()).toMatchObject({ ok: true });
+    expect(bodies.map((body) => body.entryParams)).toEqual([[["utm_source", "vk"]], [["utm_source", "vk"]]]);
   });
 
   it("открыта значком с экрана «Домой»: признак уходит при входе", async () => {
@@ -142,7 +169,7 @@ describe("транспорт страницы чата", () => {
         return Response.json({ pushKey: null });
       }),
     );
-    const transport = pageTransport("abc", () => ({ resume: "code-1", fromNotification: false, fromHomeScreen: true }), () => {});
+    const transport = pageTransport("abc", () => ({ resume: "code-1", fromNotification: false, fromHomeScreen: true, entryParams: [] }), () => {});
     expect(await transport.enter()).toMatchObject({ ok: true });
     expect(bodies.map((body) => body.fromHomeScreen)).toEqual([true]);
   });

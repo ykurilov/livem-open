@@ -13,7 +13,7 @@ export async function POST(request: Request) {
   const refusal = webChatRequestRefusal(request.headers, { json: true });
   if (refusal) return jsonResponse({ error: refusal.error }, refusal.status);
   const body = (await request.json().catch(() => null)) as
-    | { code?: unknown; resume?: unknown; timeZone?: unknown; fromNotification?: unknown; fromHomeScreen?: unknown }
+    | { code?: unknown; resume?: unknown; timeZone?: unknown; fromNotification?: unknown; fromHomeScreen?: unknown; entryParams?: unknown }
     | null;
   const code = typeof body?.code === "string" ? body.code : "";
   const resume = typeof body?.resume === "string" ? body.resume : null;
@@ -27,6 +27,8 @@ export async function POST(request: Request) {
     timeZone,
     fromNotification: body?.fromNotification === true,
     fromHomeScreen: body?.fromHomeScreen === true,
+    // Параметры рекламы из адреса страницы: чужие данные, проверяет `openWebChat`
+    entryParams: body?.entryParams,
   });
   if ((opened.kind === "opened" || opened.kind === "retry" || opened.kind === "closed") && opened.issued) await rememberVisitorToken(opened.token);
   const answer = webChatOpenedAnswer(opened);

@@ -159,7 +159,7 @@ export interface LiveDialogKit {
   /** Лидмагнит с настройками консультанта, привязанный к боту набора и опубликованный; `adjustFlow` правит его сценарий. */
   publish(settings?: Partial<LeadMagnetSettings>, adjustFlow?: (flow: AgentFlow) => AgentFlow): Promise<PublishedLeadMagnet>;
   /** Сообщение человека через вебхук. Без `dedupeKey` — новое событие. */
-  send(userId: string, text: string, extra?: { startCode?: string; attachment?: AttachmentKind; imageRef?: string; dedupeKey?: string }): Promise<WebhookResponse>;
+  send(userId: string, text: string, extra?: { startCode?: string; entryParams?: Record<string, string>; attachment?: AttachmentKind; imageRef?: string; dedupeKey?: string }): Promise<WebhookResponse>;
   webhook(events: ChannelEvent[], secret?: string): Promise<WebhookResponse>;
   /** Выполняет задачи, чей срок пришёл (кроме `except`); часы не трогает. */
   runDue(except?: JobName): Promise<void>;
@@ -426,6 +426,7 @@ export async function createLiveDialogKit(database: TestDatabase, options: LiveD
           ...(extra.attachment && { attachment: extra.attachment }),
           ...(extra.imageRef && { imageRef: extra.imageRef }),
           ...(extra.startCode && { startCode: extra.startCode }),
+          ...(extra.entryParams && { entryParams: extra.entryParams }),
         },
       ]);
     },

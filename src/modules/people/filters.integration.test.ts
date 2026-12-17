@@ -6,7 +6,7 @@ import { passages, type PassageStatus } from "../conversations/schema";
 import { createLeadMagnet, saveDraft } from "../lead-magnets";
 import { entryLinks } from "../lead-magnets/schema";
 import { createField } from "./fields";
-import { InvalidPeopleFilterError, countPeople, listPeople, parsePeopleFilter, type PeopleFilter } from "./filters";
+import { InvalidPeopleFilterError, countPeople, listPeople, listPeopleFilterOptions, parsePeopleFilter, type PeopleFilter } from "./filters";
 import { people, type PersonFieldValue } from "./schema";
 
 let database: TestDatabase;
@@ -49,12 +49,19 @@ async function addPerson(botId: string, name: string, fieldValues: Record<string
   return row!.id;
 }
 
-async function addPassage(personId: string, lead: { id: string; snapshotId: string }, status: PassageStatus, entryLinkId: string | null) {
+async function addPassage(
+  personId: string,
+  lead: { id: string; snapshotId: string },
+  status: PassageStatus,
+  entryLinkId: string | null,
+  entryParams: Record<string, string> = {},
+) {
   await database.db.insert(passages).values({
     personId,
     leadMagnetId: lead.id,
     snapshotId: lead.snapshotId,
     entryLinkId,
+    entryParams,
     chatId: `chat-${randomUUID()}`,
     status,
   });
@@ -93,8 +100,8 @@ beforeAll(async () => {
     [world.students]: 120,
     [world.about]: "Веду группы по выходным",
   });
-  await addPassage(person.anna, course, "completed", world.adsLink);
-  await addPassage(person.anna, webinar, "active", null);
+  await addPassage(person.anna, course, "completed", world.adsLink, { utm_source: "vk", campaign: "123" });
+  await addPassage(person.anna, webinar, "active", null, { utm_source: "tg" });
 
   // Борис: курс по основной ссылке, не завершил
   person.boris = await addPerson(world.telegramBot, "Борис", {
@@ -103,11 +110,11 @@ beforeAll(async () => {
     // Число строкой — не число: условия «больше/меньше» его не берут
     [world.students]: "40",
   });
-  await addPassage(person.boris, course, "not_completed", world.mainLink);
+  await addPassage(person.boris, course, "not_completed", world.mainLink, { utm_source: "VK_spring" });
 
   // Вера: другой бот, вебинар завершила
   person.vera = await addPerson(world.vkBot, "Вера", { [world.niche]: "Фитнес", [world.students]: 15, [world.about]: "Тренер, ГРУППЫ онлайн" });
-  await addPassage(person.vera, webinar, "completed", null);
+  await addPassage(person.vera, webinar, "completed", null, { click: "42", ad: "Весна_100%" });
 
   // Глеб: заблокировал бота посреди курса
   person.gleb = await addPerson(world.telegramBot, "Глеб");
@@ -208,6 +215,71 @@ describe("фильтры базы", () => {
     expect(first).toHaveLength(3);
     expect(rest).toHaveLength(1);
     expect(new Set([...first, ...rest].map((row) => row.id)).size).toBe(4);
+  });
+});
+
+describe("параметры рекламы", () => {
+  it("«параметр = значение» — точное совпадение значения", async () => {
+    expect(await found({ entryParams: [{ key: "utm_source", value: "vk" }] })).toEqual(ids("anna"));
+    expect(await countPeople(database.db, { entryParams: [{ key: "utm_source", value: "vk" }] })).toBe(1);
+  });
+
+  it("срабатывает по любому приходу человека; несколько пар — каждая по любому приходу", async () => {
+    expect(await found({ entryParams: [{ key: "utm_source", value: "tg" }] })).toEqual(ids("anna"));
+    expect(await found({ entryParams: [{ key: "utm_source", value: "vk" }, { key: "utm_source", value: "tg" }] })).toEqual(ids("anna"));
+    expect(await found({ entryParams: [{ key: "utm_source", value: "vk" }, { key: "click", value: "42" }] })).toEqual([]);
+  });
+
+  it("поиск по значениям — часть значения, без учёта регистра, знаки % и _ — буквально", async () => {
+    expect(await found({ entryParamSearch: "VK" })).toEqual(ids("anna", "boris"));
+    expect(await found({ entryParamSearch: "100%" })).toEqual(ids("vera"));
+    expect(await found({ entryParamSearch: "а_1" })).toEqual(ids("vera"));
+    expect(await found({ entryParamSearch: "%" })).toEqual(ids("vera"));
+    // Ключи не ищутся: только значения
+    expect(await found({ entryParamSearch: "utm" })).toEqual([]);
+  });
+
+  it("поиск и пара — вместе с остальными условиями", async () => {
+    expect(await found({ entryParamSearch: "vk", statuses: ["not_completed"] })).toEqual(ids("boris"));
+    expect(await found({ entryParams: [{ key: "click", value: "42" }], botIds: [world.telegramBot] })).toEqual([]);
+  });
+
+  it("варианты фильтра: встречавшиеся ключи и их значения, частые первыми", async () => {
+    const options = await listPeopleFilterOptions(database.db);
+    const utm = options.entryParams.find((param) => param.key === "utm_source");
+    expect(utm?.values.sort()).toEqual(["VK_spring", "tg", "vk"].sort());
+    expect(options.entryParams.map((param) => param.key)).toEqual(expect.arrayContaining(["utm_source", "campaign", "click", "ad"]));
+    expect(options.entryParams[0]?.key).toBe("utm_source");
+  });
+
+  it("варианты: у каждого ключа свой предел значений — ключ с тысячами номеров не вытесняет редкие; старые приходы не в счёт", async () => {
+    const lead = { id: world.courseLead, snapshotId: (await database.db.select({ snapshotId: passages.snapshotId }).from(passages).limit(1))[0]!.snapshotId };
+    for (let i = 0; i < 150; i++) await addPassage(person.anna, lead, "not_completed", null, { gclid: `g${i}` });
+    await addPassage(person.anna, lead, "not_completed", null, { rare_key: "once" });
+    await database.db.insert(passages).values({
+      personId: person.anna,
+      leadMagnetId: lead.id,
+      snapshotId: lead.snapshotId,
+      chatId: `chat-${randomUUID()}`,
+      status: "not_completed",
+      entryParams: { old_key: "old" },
+      startedAt: new Date(Date.now() - 200 * 24 * 60 * 60 * 1000),
+    });
+
+    const { entryParams } = await listPeopleFilterOptions(database.db);
+    expect(entryParams[0]).toMatchObject({ key: "gclid" });
+    expect(entryParams[0]!.values).toHaveLength(100);
+    expect(entryParams.find((param) => param.key === "rare_key")?.values).toEqual(["once"]);
+    expect(entryParams.find((param) => param.key === "old_key")).toBeUndefined();
+    // Экранам без фильтра по параметрам (отчёт «Откуда пришли») варианты не считаются
+    expect((await listPeopleFilterOptions(database.db, { entryParams: false })).entryParams).toEqual([]);
+  });
+
+  it("разбор: плохой ключ, пустое значение — ошибка; пустой поиск отбрасывается, поиск обрезается по краям", () => {
+    expect(() => parsePeopleFilter({ entryParams: [{ key: "bad key", value: "1" }] })).toThrow(InvalidPeopleFilterError);
+    expect(() => parsePeopleFilter({ entryParams: [{ key: "a", value: "" }] })).toThrow(InvalidPeopleFilterError);
+    expect(parsePeopleFilter({ entryParamSearch: "   " })).toEqual({});
+    expect(parsePeopleFilter({ entryParamSearch: "  vk " })).toEqual({ entryParamSearch: "vk" });
   });
 });
 

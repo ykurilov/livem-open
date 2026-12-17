@@ -6,6 +6,7 @@ import { expertReplyText } from "../consultant/expert-reply";
 import { isOutreachRequest } from "../consultant/outreach-request";
 import type { DialogSummary } from "../consultant/schema";
 import { passages, type PassageStatus } from "../conversations/schema";
+import type { EntryParams } from "../entry-params";
 import { entryLinks, leadMagnets, leadMagnetVersions } from "../lead-magnets/schema";
 import type { DatabaseExecutor } from "../platform/db";
 import { fieldValueText, getFields } from "./fields";
@@ -28,6 +29,8 @@ export interface PersonCardPassage {
   leadMagnetName: string;
   /** Метка ссылки; `null` — основная ссылка или без ссылки. */
   linkLabel: string | null;
+  /** Параметры рекламы этого прихода; пустой — без параметров. Чужие данные: показывать только как текст. */
+  entryParams: EntryParams;
   status: PassageStatus;
   /** Этап, на котором разговор сейчас или остановился; `null` — у лидмагнита нет этапов. */
   stageName: string | null;
@@ -131,6 +134,7 @@ export async function loadPersonCard(
         id: passage.id,
         leadMagnetName: draft.name,
         linkLabel,
+        entryParams: passage.entryParams,
         status: passage.status,
         stageName: stage ? stage.title.trim() || stage.id : null,
         summary: passage.summary,

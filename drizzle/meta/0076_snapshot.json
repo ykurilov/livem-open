@@ -1,5 +1,5 @@
 {
-  "id": "a3d5b397-ff2b-4dde-8485-c372307eac3c",
+  "id": "aa46be29-d4e3-4be3-8938-f1dd44ec2c97",
   "prevId": "92815024-683e-4405-8cb4-f5102467f68d",
   "version": "7",
   "dialect": "postgresql",
@@ -1787,6 +1787,12 @@
           "primaryKey": false,
           "notNull": false
         },
+        "entry_params": {
+          "name": "entry_params",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        },
         "button_payload": {
           "name": "button_payload",
           "type": "text",
@@ -2181,6 +2187,13 @@
           "type": "uuid",
           "primaryKey": false,
           "notNull": false
+        },
+        "entry_params": {
+          "name": "entry_params",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'{}'::jsonb"
         },
         "chat_id": {
           "name": "chat_id",
@@ -2582,6 +2595,38 @@
           ],
           "isUnique": false,
           "where": "\"app\".\"passages\".\"payment_reminder_sent_at\" is null",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "passages_entry_params": {
+          "name": "passages_entry_params",
+          "columns": [
+            {
+              "expression": "entry_params",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last",
+              "opclass": "jsonb_path_ops"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "gin",
+          "with": {}
+        },
+        "passages_with_entry_params": {
+          "name": "passages_with_entry_params",
+          "columns": [
+            {
+              "expression": "started_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "where": "\"app\".\"passages\".\"entry_params\" <> '{}'::jsonb",
           "concurrently": false,
           "method": "btree",
           "with": {}
@@ -3712,6 +3757,12 @@
           "primaryKey": false,
           "notNull": false
         },
+        "test_sent_at": {
+          "name": "test_sent_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
         "recipient_count": {
           "name": "recipient_count",
           "type": "integer",
@@ -3737,25 +3788,19 @@
           "primaryKey": false,
           "notNull": false
         },
-        "created_at": {
-          "name": "created_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        },
-        "test_sent_at": {
-          "name": "test_sent_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
         "alerts_pending": {
           "name": "alerts_pending",
           "type": "boolean",
           "primaryKey": false,
           "notNull": true,
           "default": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
         }
       },
       "indexes": {},
@@ -4792,6 +4837,53 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
+    "app.senler_subscribe_attempts": {
+      "name": "senler_subscribe_attempts",
+      "schema": "app",
+      "columns": {
+        "passage_id": {
+          "name": "passage_id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "group_id": {
+          "name": "group_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "senler_subscribe_attempts_passage_id_passages_id_fk": {
+          "name": "senler_subscribe_attempts_passage_id_passages_id_fk",
+          "tableFrom": "senler_subscribe_attempts",
+          "tableTo": "passages",
+          "schemaTo": "app",
+          "columnsFrom": [
+            "passage_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
     "app.model_health": {
       "name": "model_health",
       "schema": "app",
@@ -5362,113 +5454,6 @@
       "foreignKeys": {},
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
-    "app.senler_subscribe_attempts": {
-      "name": "senler_subscribe_attempts",
-      "schema": "app",
-      "columns": {
-        "passage_id": {
-          "name": "passage_id",
-          "type": "uuid",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "group_id": {
-          "name": "group_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {
-        "senler_subscribe_attempts_passage_id_passages_id_fk": {
-          "name": "senler_subscribe_attempts_passage_id_passages_id_fk",
-          "tableFrom": "senler_subscribe_attempts",
-          "tableTo": "passages",
-          "schemaTo": "app",
-          "columnsFrom": [
-            "passage_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
-    "app.accounts": {
-      "name": "accounts",
-      "schema": "app",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "uuid",
-          "primaryKey": true,
-          "notNull": true,
-          "default": "gen_random_uuid()"
-        },
-        "email": {
-          "name": "email",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "name": {
-          "name": "name",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "password_hash": {
-          "name": "password_hash",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        },
-        "updated_at": {
-          "name": "updated_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {},
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {
-        "accounts_email_unique": {
-          "name": "accounts_email_unique",
-          "nullsNotDistinct": false,
-          "columns": [
-            "email"
-          ]
-        }
-      },
       "policies": {},
       "checkConstraints": {},
       "isRLSEnabled": false
