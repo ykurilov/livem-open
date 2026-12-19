@@ -16,6 +16,7 @@ export type {
 } from "./channel";
 export { CHANNEL_LABELS, CONTACT_SOURCE_LABELS, MESSENGER_KINDS } from "./channel";
 export { createChannelAdapters } from "./adapters";
+export { isStartPress } from "./start-press";
 export { BOT_HEALTH_CRON, checkAllBots, reportSendFailure } from "./bot-health";
 export type { BotHealthDependencies } from "./bot-health";
 export { createBotServiceFromEnv } from "./bot-service-from-env";

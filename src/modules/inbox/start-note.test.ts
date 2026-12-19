@@ -9,6 +9,11 @@ describe("служебный старт бота во «Входящих»", () 
     expect(isStartMessage({ text: "Начнём?", startCode: null })).toBe(false);
   });
 
+  it("слова человека, к которым ВК приложил код ссылки, — его слова, а не старт", () => {
+    expect(isStartMessage({ text: "Можно ли сделать это платным?", startCode: "L3OHn3G1" })).toBe(false);
+    expect(isStartMessage({ text: "Начать", startCode: "L3OHn3G1" })).toBe(true);
+  });
+
   it("называет ссылку с меткой её меткой, а не кодом", () => {
     const labels = new Map([["L3OHn3G1", "Блогер Анна"]]);
     expect(startNote("L3OHn3G1", labels)).toBe("Запуск бота по ссылке «Блогер Анна»");

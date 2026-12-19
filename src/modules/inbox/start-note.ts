@@ -1,8 +1,9 @@
+import { isStartPress } from "../channels/start-press";
 import { parseLabeledStartPayload } from "../lead-magnets/start-payload";
 
-/** Сообщение человека — служебный старт бота (`/start` с кодом ссылки или без), а не его слова. */
-export function isStartMessage(message: { text: string; startCode: string | null }): boolean {
-  return message.startCode !== null || /^\/start(\s|$)/.test(message.text.trim());
+/** Сообщение человека — служебный старт бота (`/start` с кодом ссылки или без), а не его слова (`isStartPress`). */
+export function isStartMessage(message: { text: string; startCode: string | null; attachmentKind?: string | null }): boolean {
+  return isStartPress(message);
 }
 
 /**

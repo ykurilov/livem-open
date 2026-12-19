@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createTestDatabase, type TestDatabase } from "../../../tests/integration/db-helper";
-import { BASE_SETTINGS, createLiveDialogKit, type LiveDialogKit } from "../../../tests/integration/live-dialog-kit";
+import { BASE_SETTINGS, createLiveDialogKit, DEFAULT_CONSULTANT_REPLY, type LiveDialogKit } from "../../../tests/integration/live-dialog-kit";
 import { bots } from "../channels/schema";
 import { getVersion, newProgramSettings } from "../lead-magnets";
 import { countRecipients } from "../mailings";
@@ -144,6 +144,51 @@ describe("маршрутизация входящих", () => {
     expect((await kit.inboundOf(person)).at(-1)!.route).toBe("ignored");
   });
 
+  it("та же ссылка посреди разговора, но со словами человека (ВК прикладывает код к сообщению) — реплика идёт консультанту", async () => {
+    const lead = await kit.publish({ firstMessage: "Здравствуйте! Что у вас за бизнес?" });
+    await start(lead.code);
+    await say("Я дизайнер");
+    const sent = kit.textsTo(person).length;
+    const calls = kit.calls.length;
+
+    await kit.send(person, "Можно ли сделать это приложение платным?", { startCode: lead.code });
+    await kit.drain();
+
+    expect(await kit.passagesOf(person)).toHaveLength(1);
+    expect(kit.calls).toHaveLength(calls + 1);
+    expect(kit.calls.at(-1)!.lastUserText).toContain("Можно ли сделать это приложение платным?");
+    expect(kit.textsTo(person).slice(sent)).toEqual([DEFAULT_CONSULTANT_REPLY]);
+    expect((await kit.inboundOf(person)).at(-1)).toMatchObject({ route: "passage", repeatLastMessage: false });
+  });
+
+  it("кнопка ВК «Начать» по той же ссылке посреди разговора — повтор последнего сообщения, модель не зовётся", async () => {
+    const lead = await kit.publish();
+    await start(lead.code);
+    await say("Я дизайнер");
+    const sent = kit.textsTo(person);
+    const calls = kit.calls.length;
+
+    await kit.send(person, "Начать", { startCode: lead.code });
+    await kit.drain();
+
+    expect(kit.textsTo(person)).toEqual([...sent, sent.at(-1)]);
+    expect(kit.calls).toHaveLength(calls);
+  });
+
+  it("первый вход по ссылке со словами человека — первое сообщение, а следом ответ консультанта на его текст", async () => {
+    const lead = await kit.publish({ firstMessage: "Здравствуйте! Что у вас за бизнес?" });
+
+    await kit.send(person, "Привет! У меня онлайн-школа", { startCode: lead.code });
+    await kit.drain();
+
+    expect(await kit.passagesOf(person)).toHaveLength(1);
+    expect(kit.calls).toHaveLength(1);
+    expect(kit.calls[0]!.lastUserText).toContain("У меня онлайн-школа");
+    const texts = kit.textsTo(person);
+    expect(texts[0]).toContain("Что у вас за бизнес?");
+    expect(texts.slice(1)).toEqual([DEFAULT_CONSULTANT_REPLY]);
+  });
+
   it("после завершения ссылка начинает лидмагнит заново", async () => {
     const lead = await kit.publish();
     await start(lead.code);
@@ -279,6 +324,8 @@ describe("маршрутизация входящих", () => {
         const lead = await kit.publish(programSettings());
         await start(lead.code);
         await setStatus(status);
+        // Блокировка посреди программы — как брошенный разговор: по ссылке вскоре открывается снова (reopen.integration.test.ts)
+        if (status === "blocked") kit.clock.advance(8 * DAY);
         const sent = kit.textsTo(person).length;
 
         await start(lead.code);

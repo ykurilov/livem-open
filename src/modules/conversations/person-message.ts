@@ -1,3 +1,4 @@
+import { isStartPress } from "../channels/start-press";
 import type { AttachmentKind } from "../channels";
 
 export const ATTACHMENT_LABELS: Record<AttachmentKind, string> = {
@@ -32,7 +33,8 @@ export const RETURN_BY_LINK_LABEL = "[Человек снова открыл б�
  * Склеивает сообщения одного хода SDK (`sendBurstMessage`): в истории каждое отдельно.
  */
 export function personMessageText(message: PersonMessage, maxChars: number): string {
-  if (message.startCode || message.kind === "button") return RETURN_BY_LINK_LABEL;
+  // Свои слова, к которым мессенджер приложил код ссылки, — реплика как есть
+  if ((message.startCode && isStartPress({ text: message.text, startCode: message.startCode, attachmentKind: message.attachmentKind })) || message.kind === "button") return RETURN_BY_LINK_LABEL;
   let text = message.text.trim();
   if (text.length > maxChars) text = `${text.slice(0, maxChars)}…`;
   const label = message.attachmentKind && !message.imageAttachmentId ? ATTACHMENT_LABELS[message.attachmentKind] : null;

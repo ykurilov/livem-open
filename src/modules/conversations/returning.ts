@@ -46,11 +46,13 @@ export interface LastPassage {
  * же разговор. Разговор, законченный согласием или сроком, у снимка которого «Агент продолжит разговор», и после него не
  * было ни рассылки, ни ответа эксперта, — продолжается без ограничения по давности; у «Продолжить, а через N дней —
  * начать заново» — пока с конца программы не прошло N дней, а с N-го дня лидмагнит этого разговора начинается заново,
- * как по ссылке. Остальные — «Входящие».
+ * как по ссылке. Разговор, закрытый блокировкой, — как брошенный: блокируют только идущий разговор, программа к тому
+ * моменту не закончилась; но у «Продолжить, а через N дней — начать заново» блокировка — конец программы для отсчёта N,
+ * и с N-го дня лидмагнит начинается заново. Остальные — «Входящие».
  */
 export type WithoutCodeWriter =
   | { kind: "newcomer" }
-  | { kind: "reopen"; passageId: string; anyTime?: true }
+  | { kind: "reopen"; passageId: string; anyTime?: true; afterBlock?: true }
   | { kind: "continue"; passageId: string }
   | { kind: "restart"; passageId: string; leadMagnetId: string }
   | { kind: "inbox" };
@@ -69,11 +71,17 @@ export function whoWritesWithoutCode(input: {
   if (!lastPassage) return lastMailingSentAt || lastStaffReplyAt ? { kind: "inbox" } : { kind: "newcomer" };
   const recent = lastPassage.reopensAnyTime || now.getTime() - lastPassage.lastActivityAt.getTime() < REOPEN_WINDOW_MS;
   const after = (at: Date | null) => at !== null && at > lastPassage.lastActivityAt;
-  if (lastPassage.status === "not_completed" && recent && !after(lastMailingSentAt) && !after(lastStaffReplyAt))
-    return { kind: "reopen", passageId: lastPassage.id, ...(lastPassage.reopensAnyTime && { anyTime: true as const }) };
+  const restartsNow = lastPassage.continuesUntil != null && now >= lastPassage.continuesUntil;
+  const blockedMidProgram = lastPassage.status === "blocked" && !(restartsNow && lastPassage.continuesAfterEnd);
+  if ((lastPassage.status === "not_completed" || blockedMidProgram) && recent && !after(lastMailingSentAt) && !after(lastStaffReplyAt))
+    return {
+      kind: "reopen",
+      passageId: lastPassage.id,
+      ...(lastPassage.reopensAnyTime && { anyTime: true as const }),
+      ...(lastPassage.status === "blocked" && { afterBlock: true as const }),
+    };
   const staffTookOver = !lastPassage.returnedAfterEnd && after(lastStaffReplyAt);
   if (!lastPassage.continuesAfterEnd || after(lastMailingSentAt) || staffTookOver) return { kind: "inbox" };
-  const restartsNow = lastPassage.continuesUntil != null && now >= lastPassage.continuesUntil;
   // Срок считается от конца программы, а им бывает и блокировка (`lastProgramEndAt`)
   if (restartsNow && lastPassage.leadMagnetId && [...CONTINUABLE_END_STATUSES, "blocked"].includes(lastPassage.status))
     return { kind: "restart", passageId: lastPassage.id, leadMagnetId: lastPassage.leadMagnetId };

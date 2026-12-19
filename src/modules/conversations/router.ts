@@ -1,6 +1,6 @@
 import { and, desc, eq, ne, notInArray } from "drizzle-orm";
 import { tagPassageText } from "../purchases/outgoing";
-import { AUTOREPLY_TEXT, autoreplyTextOf, bots, enqueueOutbound, findBotWithCredentials, outboundMessages, type ChannelAdapters } from "../channels";
+import { AUTOREPLY_TEXT, autoreplyTextOf, bots, enqueueOutbound, findBotWithCredentials, isStartPress, outboundMessages, type ChannelAdapters } from "../channels";
 import type { AgentFlowHandle, FlowEndInput } from "@ykurilov/agent-chat-flows";
 import type { HeadlessConsultant } from "../consultant/headless-turn";
 import { loadLeadMagnetFlow } from "../flows/runtime";
@@ -18,7 +18,7 @@ import { programStartDate } from "../program";
 import { queueSenlerSubscribe, recordSenlerError, SenlerError, senlerConnections, senlerSubscription, type SenlerApi } from "../senler";
 import { buildMenu, chooseNoCodeReply, codeFromMenuPayload, findPublishedTarget, isPublishedOnBot, menuOffersSwitch, type StartTarget } from "./no-code";
 import { endActivePassages, type PassageEndStatus } from "./passage-end";
-import { loadWithoutCodeHistory, REOPEN_WINDOW_MS, whoWritesWithoutCode } from "./returning";
+import { loadWithoutCodeHistory, REOPEN_WINDOW_MS, whoWritesWithoutCode, type WithoutCodeWriter } from "./returning";
 import { programEnded, returnActionOf } from "./program-return";
 import { continuableOfLeadMagnet, markReturnedAfterEnd } from "./after-end";
 import { noteReturnAfterPause } from "./passage-returns";
@@ -163,6 +163,8 @@ interface ReopenCandidate {
   now: Date;
   /** Снимок нового вида (с «Напоминать»): открыть через сколько угодно, без предела в неделю. */
   anyTime: boolean;
+  /** Разговор закрыт блокировкой посреди программы (`whoWritesWithoutCode`). */
+  afterBlock: boolean;
 }
 
 interface ReopenOutcome {
@@ -176,7 +178,7 @@ interface ReopenOutcome {
 }
 
 /**
- * Открыть сценарий брошенного разговора. Давность проверяем и сами (`whoWritesWithoutCode`), и в SDK (`endedAfter`);
+ * Открыть сценарий брошенного (или закрытого блокировкой посреди программы) разговора. Давность проверяем и сами (`whoWritesWithoutCode`), и в SDK (`endedAfter`);
  * у снимка нового вида давность не ограничена.
  * «Не закончен» — сценарий уже открыт: этим же вызовом до сбоя или соседней копией; разговор продолжается.
  */
@@ -187,6 +189,8 @@ async function reopenConversation(deps: RouterDependencies, candidate: ReopenCan
     chatId: candidate.chatId,
     reason: "person_returned",
     ...(!candidate.anyTime && { endedAfter: new Date(candidate.now.getTime() - REOPEN_WINDOW_MS) }),
+    // Запретил сообщения посреди программы и снова пишет — как брошенный разговор
+    ...(candidate.afterBlock && { allowBlocked: true }),
   });
   return {
     passageId: candidate.passageId,
@@ -282,6 +286,9 @@ async function decide(
 
   // Написал — значит, бот не заблокирован (мессенджер мог не прислать отдельное событие)
   if (person.blockedAt) await markPersonUnblocked(tx, person.id);
+  // Старт бота (команда, кнопка «Начать»), а не слова человека. ВК прикладывает код ссылки и к обычному сообщению,
+  // если человек заново открыл бота по ссылке: такие слова ждут ответа, как любая реплика
+  const isStartCommand = !isButton && isStartPress({ text: inbound.text, startCode, attachmentKind: inbound.attachmentKind });
 
   const [active] = await tx
     .select()
@@ -319,11 +326,62 @@ async function decide(
     return { route: isButton ? "ignored" : "inbox" };
   };
 
+  /**
+   * Брошенный (или закрытый блокировкой) разговор открывается заново: первый проход возвращает кандидата, второй — с
+   * исходом `flow.reopen`. Не открылся — `null`. Сообщение уходит в ход; нажатие (кнопка, старт по ссылке) — нет:
+   * разговор снова идёт, касания сценария — с первого шага, старт по ссылке напоминает последнее сообщение.
+   */
+  const reopenAbandoned = async (
+    writer: Extract<WithoutCodeWriter, { kind: "reopen" }>,
+    as: "message" | "press" | "start",
+  ): Promise<Decision | { reopen: ReopenCandidate } | null> => {
+    const outcome = input.reopenOutcome;
+    if (!outcome) {
+      const [ended] = await tx
+        .select({ chatId: passages.chatId, personId: passages.personId, chatOwnerId: passages.chatOwnerId })
+        .from(passages)
+        .where(eq(passages.id, writer.passageId));
+      return {
+        reopen: {
+          passageId: writer.passageId,
+          personId: person.id,
+          ownerId: chatOwnerOf(ended!),
+          chatId: ended!.chatId,
+          now,
+          anyTime: writer.anyTime === true,
+          afterBlock: writer.afterBlock === true,
+        },
+      };
+    }
+    // Сценарий проверяем ещё раз под блокировкой человека (upsertPerson): соседняя копия могла закрыть его обратно
+    if (outcome.passageId !== writer.passageId || !outcome.reopened || !(await flowIsOpen(deps, outcome.ownerId, outcome.chatId))) return null;
+    const message = as === "message";
+    if (message) {
+      const [reopened] = await tx.select().from(passages).where(eq(passages.id, writer.passageId));
+      if (reopened) await noteReturnAfterPause(tx, reopened, now);
+    }
+    await tx
+      .update(passages)
+      .set({ status: "active", endedAt: null, ...(message && { lastPersonMessageAt: now }) })
+      .where(eq(passages.id, writer.passageId));
+    if (message) return { route: "passage", passageId: writer.passageId };
+    return as === "start" ? { route: "ignored", passageId: writer.passageId, repeatLastMessage: true } : { route: "ignored", passageId: writer.passageId };
+  };
+
+  // Реплика в идущий разговор
+  const continueActive = async (passage: PassageRow): Promise<Decision> => {
+    await noteReturnAfterPause(tx, passage, now);
+    await tx.update(passages).set({ lastPersonMessageAt: now }).where(eq(passages.id, passage.id));
+    return { route: "passage", passageId: passage.id };
+  };
+
   const handoff = input.handoff;
-  if (handoff && handoff.kind !== "foreign" && active?.id === handoff.handoff.passageId)
+  if (handoff && handoff.kind !== "foreign" && active?.id === handoff.handoff.passageId) {
     // Перешёл — разговор продолжается здесь, продолжение пишет агент (`messenger-handoff-continue`); повтор «Старта» — как
     // та же ссылка посреди разговора
-    return handoff.kind === "taken" ? { route: "ignored", passageId: active.id } : { route: "ignored", repeatLastMessage: true };
+    if (handoff.kind === "taken") return { route: "ignored", passageId: active.id };
+    return isStartCommand ? { route: "ignored", repeatLastMessage: true } : continueActive(active);
+  }
   // Код перехода чужой или его разговор уже закончился — как ссылка его лидмагнита
   const found = handoff ? await handoffTarget(tx, handoff.handoff.passageId) : startCode ? await publishedByCode(tx, startCode) : null;
   // Ссылка и кнопка запускают только лидмагнит, опубликованный на этом боте: старая ссылка в отвязанный или заменённый
@@ -331,8 +389,20 @@ async function decide(
   // Веб-чат есть у любого опубликованного лидмагнита: к нему не привязывают
   const target = found && (bot.channel === "web" || (await isPublishedOnBot(tx, bot.id, found.leadMagnetId))) ? found : null;
   if (target) {
-    // Та же ссылка посреди разговора — разговор продолжается, человеку напоминаем, на чём остановились
-    if (active?.leadMagnetId === target.leadMagnetId) return { route: "ignored", repeatLastMessage: true };
+    // Та же ссылка посреди разговора — разговор продолжается: старт — напоминаем, на чём остановились; свои слова — реплика
+    if (active?.leadMagnetId === target.leadMagnetId) return isStartCommand ? { route: "ignored", repeatLastMessage: true } : continueActive(active);
+    // Разговор этого лидмагнита закрыт блокировкой посреди программы, а человек вернулся по его ссылке — как брошенный
+    // без кода: тот же разговор. Свои слова — реплика, старт или кнопка — напоминание последнего сообщения
+    if (!active) {
+      const writer = whoWritesWithoutCode({ ...(await loadWithoutCodeHistory(tx, person.id, person.conversationsResetAt)), now });
+      if (writer.kind === "reopen" && writer.afterBlock) {
+        const [blocked] = await tx.select({ leadMagnetId: passages.leadMagnetId }).from(passages).where(eq(passages.id, writer.passageId));
+        if (blocked?.leadMagnetId === target.leadMagnetId) {
+          const reopened = await reopenAbandoned(writer, isButton || isStartCommand ? "start" : "message");
+          if (reopened) return reopened;
+        }
+      }
+    }
     // Разговор этого лидмагнита закончился согласием или сроком, а лидмагнит велит продолжать («Агент продолжит
     // разговор» и у снимка разговора, и у опубликованного): тот же чат, агент отвечает с учётом прошлого
     // «Продолжить, а через N дней — начать заново» — по давности конца программы: продолжение или новый старт
@@ -354,14 +424,14 @@ async function decide(
       // Ссылка другого лидмагнита: старый разговор сценария закончен, касаний и сроков у него больше нет
       input.endFlow({ ownerId: chatOwnerOf(active), chatId: active.chatId, reason: "switched", outcome: `перешёл на лидмагнит ${target.leadMagnetId}` });
     }
-    return start(target);
+    // Пришёл по ссылке со своими словами — первое сообщение, а следом ответ консультанта на его текст
+    return start(target, !isButton && !isStartCommand);
   }
 
   // Лидмагнит кнопки сняли с публикации, пока меню висело в переписке: посреди разговора — ничего, иначе — как сообщение
   // без кода (новичок, брошенный разговор, «Входящие»), только кнопка — не реплика: в разговор её не передаём
   if (isButton && active) return { route: "ignored" };
 
-  const isStartCommand = !isButton && (Boolean(startCode) || BARE_START_COMMAND.test(inbound.text.trim()));
   if (active) {
     // Telegram не сообщает боту об удалении чата, после него человек жмёт «Старт» — голый /start. Есть другие лидмагниты —
     // меню, чтобы сменить; иначе — последнее сообщение бота, чтобы человек не смотрел в пустой чат. Модель не зовём
@@ -369,9 +439,7 @@ async function decide(
       return BARE_START_COMMAND.test(inbound.text.trim()) && (await menuOffersSwitch(tx, bot, active.leadMagnetId))
         ? { route: "ignored", menu: true }
         : { route: "ignored", repeatLastMessage: true };
-    await noteReturnAfterPause(tx, active, now);
-    await tx.update(passages).set({ lastPersonMessageAt: now }).where(eq(passages.id, active.id));
-    return { route: "passage", passageId: active.id };
+    return continueActive(active);
   }
 
   // Подписчик Senler отвечает на его рассылку: ни лидмагнита по умолчанию, ни меню, ни продолжения брошенного разговора,
@@ -398,27 +466,8 @@ async function decide(
   // Брошенный недавно разговор продолжается тем же чатом. Голый /start — не реплика разговора. Сценарий не открылся
   // (срок программы вышел и др.) — как у остальных, «Входящие»
   if (writer.kind === "reopen" && !isStartCommand) {
-    const outcome = input.reopenOutcome;
-    if (!outcome) {
-      const [ended] = await tx
-        .select({ chatId: passages.chatId, personId: passages.personId, chatOwnerId: passages.chatOwnerId })
-        .from(passages)
-        .where(eq(passages.id, writer.passageId));
-      return { reopen: { passageId: writer.passageId, personId: person.id, ownerId: chatOwnerOf(ended!), chatId: ended!.chatId, now, anyTime: writer.anyTime === true } };
-    }
-    // Сценарий проверяем ещё раз под блокировкой человека (upsertPerson): соседняя копия могла закрыть его обратно
-    if (outcome.passageId === writer.passageId && outcome.reopened && (await flowIsOpen(deps, outcome.ownerId, outcome.chatId))) {
-      if (!isButton) {
-        const [reopened] = await tx.select().from(passages).where(eq(passages.id, writer.passageId));
-        if (reopened) await noteReturnAfterPause(tx, reopened, now);
-      }
-      await tx
-        .update(passages)
-        .set({ status: "active", endedAt: null, ...(!isButton && { lastPersonMessageAt: now }) })
-        .where(eq(passages.id, writer.passageId));
-      // Нажатие не уходит в ход: разговор снова идёт, касания сценария — с первого шага
-      return isButton ? { route: "ignored", passageId: writer.passageId } : { route: "passage", passageId: writer.passageId };
-    }
+    const reopened = await reopenAbandoned(writer, isButton ? "press" : "message");
+    if (reopened) return reopened;
   }
 
   // Голый /start — человек сам просит начать: меню бота, если оно есть, без автоответа

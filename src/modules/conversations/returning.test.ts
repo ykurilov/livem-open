@@ -84,10 +84,32 @@ describe("сообщение без кода без идущего разгов�
     expect(whoWritesWithoutCode({ lastPassage, lastMailingSentAt: ago(DAY), lastStaffReplyAt: null, now: NOW })).toEqual({ kind: "inbox" });
   });
 
-  it("завершил, срок вышел, заблокировал — во «Входящие», даже если недавно", () => {
-    for (const status of ["completed", "term_ended", "blocked"] as const) {
+  it("завершил, срок вышел — во «Входящие», даже если недавно", () => {
+    for (const status of ["completed", "term_ended"] as const) {
       const lastPassage = { id: "p1", status, lastActivityAt: ago(DAY) };
       expect(whoWritesWithoutCode({ lastPassage, lastMailingSentAt: null, lastStaffReplyAt: null, now: NOW })).toEqual({ kind: "inbox" });
     }
+  });
+
+  it("заблокировал посреди разговора и вернулся недавно — тот же разговор, как брошенный", () => {
+    const lastPassage = { id: "p1", status: "blocked" as const, lastActivityAt: ago(DAY) };
+    expect(whoWritesWithoutCode({ lastPassage, lastMailingSentAt: null, lastStaffReplyAt: null, now: NOW })).toEqual({ kind: "reopen", passageId: "p1", afterBlock: true });
+  });
+
+  it("заблокировал: давно, после него рассылка или ответ эксперта — во «Входящие»; снимок нового вида — без предела в неделю", () => {
+    const lastPassage = { id: "p1", status: "blocked" as const, lastActivityAt: ago(3 * DAY) };
+    const who = (over: object, history: { lastMailingSentAt?: Date; lastStaffReplyAt?: Date } = {}) =>
+      whoWritesWithoutCode({ lastPassage: { ...lastPassage, ...over }, lastMailingSentAt: history.lastMailingSentAt ?? null, lastStaffReplyAt: history.lastStaffReplyAt ?? null, now: NOW });
+    expect(who({ lastActivityAt: ago(8 * DAY) })).toEqual({ kind: "inbox" });
+    expect(who({}, { lastMailingSentAt: ago(DAY) })).toEqual({ kind: "inbox" });
+    expect(who({}, { lastStaffReplyAt: ago(DAY) })).toEqual({ kind: "inbox" });
+    expect(who({ lastActivityAt: ago(60 * DAY), reopensAnyTime: true })).toEqual({ kind: "reopen", passageId: "p1", anyTime: true, afterBlock: true });
+  });
+
+  it("заблокировал при «Продолжить, а через N дней — начать заново»: до срока — тот же разговор, со срока — лидмагнит заново", () => {
+    const lastPassage = { id: "p1", leadMagnetId: "lm1", status: "blocked" as const, lastActivityAt: ago(2 * DAY), continuesAfterEnd: true, reopensAnyTime: true };
+    const until = (at: Date) => whoWritesWithoutCode({ lastPassage: { ...lastPassage, continuesUntil: at }, lastMailingSentAt: null, lastStaffReplyAt: null, now: NOW });
+    expect(until(new Date(NOW.getTime() + 1))).toEqual({ kind: "reopen", passageId: "p1", anyTime: true, afterBlock: true });
+    expect(until(NOW)).toEqual({ kind: "restart", passageId: "p1", leadMagnetId: "lm1" });
   });
 });

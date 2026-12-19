@@ -275,6 +275,87 @@ describe("вернулся в брошенный разговор", () => {
   });
 });
 
+/** Разговор идёт, человек ответил и запретил сообщения от бота: прохождение «заблокировал», сценарий закончен `blocked`. */
+async function blockMidConversation() {
+  const lead = await kit.publish({ firstMessage: FIRST_MESSAGE }, giveUpAfter(3));
+  await kit.send(person, `/start ${lead.code}`, { startCode: lead.code });
+  await kit.runDue();
+  await say("Привет, я дизайнер");
+  kit.clock.advance(MINUTE);
+  await kit.webhook([{ type: "blocked", dedupeKey: `${person}-blocked`, userId: person }]);
+  await kit.runDue();
+  await kit.dialog.flow.settled();
+  const [blocked] = await passages();
+  expect(blocked).toMatchObject({ status: "blocked" });
+  expect(await kit.dialog.flow.readRun(blocked!.personId, blocked!.chatId)).toMatchObject({ endReason: "blocked" });
+  return { lead, blocked: blocked! };
+}
+
+async function unblockAfter(ms: number) {
+  kit.clock.advance(ms);
+  await kit.webhook([{ type: "unblocked", dedupeKey: `${person}-unblocked`, userId: person }]);
+  await kit.runDue();
+}
+
+describe("запретил сообщения посреди разговора и вернулся", () => {
+  it("через полчаса разрешил и ответил — тот же разговор, консультант отвечает, без автоответа", async () => {
+    const { blocked } = await blockMidConversation();
+    await unblockAfter(30 * MINUTE);
+    const sentBefore = kit.textsTo(person).length;
+
+    await say("Сайт");
+
+    expect(await passages()).toEqual([expect.objectContaining({ id: blocked.id, chatId: blocked.chatId, status: "active", endedAt: null })]);
+    expect(await lastInbound()).toMatchObject({ route: "passage", passageId: blocked.id, autoreply: false });
+    expect(kit.textsTo(person).slice(sentBefore)).toEqual([DEFAULT_CONSULTANT_REPLY]);
+    const run = await kit.dialog.flow.readRun(blocked.personId, blocked.chatId);
+    expect(run?.reopenedAt ?? 0).toBeGreaterThan(run?.endedAt ?? 0);
+  });
+
+  it("вернулся по ссылке того же лидмагнита со своими словами — тот же разговор, консультант отвечает", async () => {
+    const { lead, blocked } = await blockMidConversation();
+    await unblockAfter(30 * MINUTE);
+    const sentBefore = kit.textsTo(person).length;
+
+    await kit.send(person, "Сайт", { startCode: lead.code });
+    await kit.runDue();
+    kit.clock.advance(5_000);
+    await kit.runDue();
+    await kit.dialog.flow.settled();
+
+    expect(await passages()).toEqual([expect.objectContaining({ id: blocked.id, status: "active" })]);
+    expect(await lastInbound()).toMatchObject({ route: "passage", passageId: blocked.id, autoreply: false });
+    expect(kit.textsTo(person).slice(sentBefore)).toEqual([DEFAULT_CONSULTANT_REPLY]);
+  });
+
+  it("нажал старт по ссылке того же лидмагнита — тот же разговор, повтор последнего сообщения, модель не зовётся", async () => {
+    const { lead, blocked } = await blockMidConversation();
+    await unblockAfter(30 * MINUTE);
+    const sent = kit.textsTo(person);
+    const callsBefore = kit.consultantCalls().length;
+
+    await kit.send(person, `/start ${lead.code}`, { startCode: lead.code });
+    await kit.runDue();
+    await kit.dialog.flow.settled();
+
+    expect(await passages()).toEqual([expect.objectContaining({ id: blocked.id, status: "active" })]);
+    expect(kit.textsTo(person)).toEqual([...sent, sent.at(-1)]);
+    expect(kit.consultantCalls()).toHaveLength(callsBefore);
+  });
+
+  it("вернулся через 8 дней — «Входящие» с автоответом, разговор остаётся «заблокировал»", async () => {
+    const { blocked } = await blockMidConversation();
+    await unblockAfter(8 * DAY);
+    const sentBefore = kit.textsTo(person).length;
+
+    await say("Сайт");
+
+    expect(await passages()).toEqual([expect.objectContaining({ id: blocked.id, status: "blocked" })]);
+    expect(await lastInbound()).toMatchObject({ route: "inbox", autoreply: true });
+    expect(kit.textsTo(person).slice(sentBefore)).toEqual([AUTOREPLY_TEXT]);
+  });
+});
+
 /** «Напоминать» и «Ждать ответа»: касания прекращаются через `remindDays`, разговор открыт `waitDays` (`null` — без срока). */
 const remindAndWait = (remindDays: number, waitDays: number | null) => (flow: AgentFlow): AgentFlow => ({
   ...flow,
