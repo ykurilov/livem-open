@@ -1,6 +1,6 @@
 import { modelMaySeeToolResultImages, standardCatalog } from "@ykurilov/agent-chat-core";
 import { HAND_TO_EXPERT_TOOL } from "./expert-handover";
-import type { LeadMagnetSettings } from "../lead-magnets";
+import { agentContinuesAfterEnd, type LeadMagnetSettings } from "../lead-magnets";
 import { buildProgramInstructionSection, programFinishRule } from "../program/instruction-section";
 import { PERSON_LINK_TOOL, PERSON_LINKS_PER_CHAT } from "@ykurilov/agent-chat-web-tools";
 import type { DialogOutcome } from "./schema";
@@ -63,7 +63,7 @@ export function buildConsultantInstruction(settings: LeadMagnetSettings, knowled
   if (saleSection) parts.push(saleSection);
   if (settings.flow.schedule) parts.push(TIME_ZONE_RULE);
   // Неизменно для версии: инструмент передачи есть у неё на всех ходах, а работает только после конца разговора
-  if (settings.returnAfterProgram === "continue")
+  if (agentContinuesAfterEnd(settings))
     parts.push(
       `Исключение из запрета обещать передачу эксперту: после конца разговора ты можешь с согласия человека передать его вопрос эксперту инструментом ${HAND_TO_EXPERT_TOOL}. Говори о передаче, только когда вызов прошёл.`,
     );

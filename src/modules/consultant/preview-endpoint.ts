@@ -12,7 +12,7 @@ import { moveTestChatToDraft } from "../flows/chat-migration";
 import { cacheMissLog } from "./cache-miss-log";
 import { previewExpertHandover } from "./expert-handover";
 import { agentFlowOf, createLeadMagnetFlow, loadLeadMagnetFlow, type LeadMagnetFlow } from "../flows/runtime";
-import { findLeadMagnetByPreviewChat, getLeadMagnet, setPreviewChat, type LeadMagnetSettings } from "../lead-magnets";
+import { agentContinuesAfterEnd, findLeadMagnetByPreviewChat, getLeadMagnet, setPreviewChat, type LeadMagnetSettings } from "../lead-magnets";
 import { CABINET_OWNER_ID, previewOwnerId } from "../platform/cabinet-owner";
 import { systemClock, type Clock } from "../platform/clock";
 import type { Database } from "../platform/db";
@@ -553,7 +553,7 @@ export function createPreviewEndpoint(options: PreviewEndpointOptions): PreviewE
       const answerId = rewinding ? rewoundAnswerId(branch, body) : null;
       const restored = answerId ? await rewind.restore(chatId, answerId) : null;
       // «Агент продолжит разговор»: эксперт пишет после конца как вернувшийся клиент — ход после конца, как в живом чате
-      const afterEnd = state?.finishedAt && !rewinding && lead.draft.returnAfterProgram === "continue" ? await previewAfterEnd(chatId, state) : null;
+      const afterEnd = state?.finishedAt && !rewinding && agentContinuesAfterEnd(lead.draft) ? await previewAfterEnd(chatId, state) : null;
       if (state?.finishedAt && !afterEnd) {
         // Правка своей реплики или «Переделать» уводят разговор на ветку до конца: он снова идёт
         if (rewinding) {

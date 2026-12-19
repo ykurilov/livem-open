@@ -6,7 +6,12 @@ import { useRouter } from "next/navigation";
 import { useEffect, useState, useTransition } from "react";
 import { Alert, Button, Field, Input, Textarea } from "@/ui/primitives";
 import type { LeadMagnetSettings, ReturnAfterProgramMode } from "@/modules/lead-magnets";
-import { RETURN_GUIDANCE_MAX_LENGTH } from "@/modules/lead-magnets/settings";
+import {
+  agentContinuesAfterEnd,
+  DEFAULT_RETURN_RESTART_AFTER_DAYS,
+  RETURN_GUIDANCE_MAX_LENGTH,
+  RETURN_RESTART_AFTER_DAYS_MAX,
+} from "@/modules/lead-magnets/settings";
 import { nudgesWithSilence, REMIND_LONGER_THAN_WAIT, remindLongerThanWait, silenceOf, type SilenceSettings } from "@/modules/flows/silence-settings";
 import { Select } from "@/ui";
 import { Checkbox } from "@/ui/checkbox";
@@ -57,7 +62,17 @@ const RETURN_AFTER_PROGRAM_OPTIONS: Array<{ value: ReturnAfterProgramMode; label
     label: "Начать заново",
     hint: "Бот начнёт лидмагнит с самого начала: первое сообщение, программа с первого дня.",
   },
+  {
+    value: "continue_then_restart",
+    label: "Продолжить, а через N дней — начать заново",
+    hint: "Вернулся вскоре после конца — агент продолжит разговор: помнит прошлое и выясняет, с чем человек пришёл. Прошло столько дней, сколько указано ниже, или больше — бот начнёт лидмагнит с самого начала. Дни считаются с конца программы.",
+  },
 ];
+
+/** «Начать заново через, дней»: целое от 1 до предела; не заданное — по умолчанию, годится. */
+function restartDaysValid(days: number | undefined): boolean {
+  return days === undefined || (Number.isInteger(days) && days >= 1 && days <= RETURN_RESTART_AFTER_DAYS_MAX);
+}
 
 /** Как поля формы подписаны на экране: ими плашка новой версии называет поля, где правка легла поверх. */
 const editKeyLabels: Partial<Record<SettingsEditKey, string>> = {
@@ -69,6 +84,7 @@ const editKeyLabels: Partial<Record<SettingsEditKey, string>> = {
   endCondition: "Условие завершения",
   farewellMessage: "Прощальное сообщение",
   returnAfterProgram: "Если человек вернулся после конца",
+  returnRestartAfterDays: "Начать заново через",
   returnGuidance: "Как вести вернувшихся",
   nudges: "Напоминать и Ждать ответа",
   maxPersonMessages: "Предел сообщений человека",
@@ -242,7 +258,26 @@ export function SettingsTab({ leadMagnetId, draft, draftVersionId, videos, image
           Когда разговор уже закончился, а человек снова пишет или нажимает ссылку этого лидмагнита. {RETURN_AFTER_PROGRAM_OPTIONS.find((option) => option.value === (settings.returnAfterProgram ?? "inbox"))?.hint}
         </span>
       </div>
-      {settings.returnAfterProgram === "continue" ? (
+      {settings.returnAfterProgram === "continue_then_restart" ? (
+        <Field
+          label="Начать заново через, дней"
+          hint={
+            restartDaysValid(settings.returnRestartAfterDays)
+              ? "Вернулся раньше — агент продолжает разговор. Через столько дней после конца программы и позже — лидмагнит начинается заново."
+              : `Впишите целое число от 1 до ${RETURN_RESTART_AFTER_DAYS_MAX}`
+          }
+        >
+          <Input
+            type="number"
+            min={1}
+            max={RETURN_RESTART_AFTER_DAYS_MAX}
+            // Стёртое поле остаётся пустым, а не превращается в 0 посреди набора
+            value={(settings.returnRestartAfterDays ?? DEFAULT_RETURN_RESTART_AFTER_DAYS) < 1 ? "" : (settings.returnRestartAfterDays ?? DEFAULT_RETURN_RESTART_AFTER_DAYS)}
+            onChange={(event) => update({ returnRestartAfterDays: Number(event.target.value) })}
+          />
+        </Field>
+      ) : null}
+      {agentContinuesAfterEnd(settings) ? (
         <Field
           label="Как вести вернувшихся"
           hint={

@@ -3,7 +3,7 @@ import { createImageLibrary, type ImageSource } from "@ykurilov/agent-chat-image
 import { createVideoLibrary, type VideoSource } from "@ykurilov/agent-chat-videos";
 import type { PersonLinkTools } from "@ykurilov/agent-chat-web-tools";
 import { logToolCalls } from "../agent-log/capture";
-import type { LeadMagnetSettings } from "../lead-magnets";
+import { agentContinuesAfterEnd, type LeadMagnetSettings } from "../lead-magnets";
 import type { DatabaseExecutor } from "../platform/db";
 import { getImages } from "../images";
 import { getVideos } from "../videos";
@@ -63,7 +63,7 @@ export function consultantAgentSettings(input: {
   const handoff = handoffSetting && input.messengerHandoff ? { setting: handoffSetting, port: input.messengerHandoff } : null;
   const callSetting = enabledCallBooking(input.settings);
   const callBooking = callSetting && input.callBooking ? { setting: callSetting, port: input.callBooking } : null;
-  const expertHandover = input.settings.returnAfterProgram === "continue" ? (input.expertHandover ?? null) : null;
+  const expertHandover = agentContinuesAfterEnd(input.settings) ? (input.expertHandover ?? null) : null;
   return {
     instructions: buildConsultantInstruction(input.settings, input.knowledge),
     tools: (model) =>

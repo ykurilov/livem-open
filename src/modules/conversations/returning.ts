@@ -1,8 +1,10 @@
 import { and, desc, eq, inArray, isNotNull, max, sql, type SQL } from "drizzle-orm";
 import { outboundMessages } from "../channels/schema";
 import { leadMagnetVersions } from "../lead-magnets/schema";
+import { returnRestartsAt } from "../lead-magnets/settings";
 import { CONTINUABLE_END_STATUSES, snapshotContinues } from "./after-end";
 import type { DatabaseExecutor } from "../platform/db";
+import { lastProgramEndAt, PROGRAM_END_STATUSES, returnSettingsAfterEnd } from "./program-return";
 import { passages, type PassageStatus } from "./schema";
 import { afterStartOver, passagesAfterStartOver } from "./start-over";
 
@@ -20,11 +22,14 @@ export function snapshotReopensAnyTime(settings: { flow?: unknown } | null | und
 
 export interface LastPassage {
   id: string;
+  leadMagnetId?: string;
   status: PassageStatus;
   /** Последнее сообщение в разговоре — человека или бота. */
   lastActivityAt: Date;
   /** Снимок разговора велит агенту продолжить его после конца («Агент продолжит разговор»). */
   continuesAfterEnd?: boolean;
+  /** «Продолжить, а через N дней — начать заново»: с этого момента агент разговор уже не продолжает. Нет — без срока. */
+  continuesUntil?: Date | null;
   /**
    * Человек уже писал в разговор после его конца. Ответ эксперта тогда — на вопрос, который агент передал из этого же
    * разговора, а не переход переписки к эксперту: следующее сообщение снова агенту.
@@ -39,12 +44,15 @@ export interface LastPassage {
  * ему из «Входящих» не отвечал) — режим
  * бота «без кода». Брошенный меньше недели назад разговор, после которого не было ни рассылки, ни ответа эксперта, — тот
  * же разговор. Разговор, законченный согласием или сроком, у снимка которого «Агент продолжит разговор», и после него не
- * было ни рассылки, ни ответа эксперта, — продолжается без ограничения по давности. Остальные — «Входящие».
+ * было ни рассылки, ни ответа эксперта, — продолжается без ограничения по давности; у «Продолжить, а через N дней —
+ * начать заново» — пока с конца программы не прошло N дней, а с N-го дня лидмагнит этого разговора начинается заново,
+ * как по ссылке. Остальные — «Входящие».
  */
 export type WithoutCodeWriter =
   | { kind: "newcomer" }
   | { kind: "reopen"; passageId: string; anyTime?: true }
   | { kind: "continue"; passageId: string }
+  | { kind: "restart"; passageId: string; leadMagnetId: string }
   | { kind: "inbox" };
 
 export function whoWritesWithoutCode(input: {
@@ -64,8 +72,12 @@ export function whoWritesWithoutCode(input: {
   if (lastPassage.status === "not_completed" && recent && !after(lastMailingSentAt) && !after(lastStaffReplyAt))
     return { kind: "reopen", passageId: lastPassage.id, ...(lastPassage.reopensAnyTime && { anyTime: true as const }) };
   const staffTookOver = !lastPassage.returnedAfterEnd && after(lastStaffReplyAt);
-  if (lastPassage.continuesAfterEnd && CONTINUABLE_END_STATUSES.includes(lastPassage.status) && !after(lastMailingSentAt) && !staffTookOver)
-    return { kind: "continue", passageId: lastPassage.id };
+  if (!lastPassage.continuesAfterEnd || after(lastMailingSentAt) || staffTookOver) return { kind: "inbox" };
+  const restartsNow = lastPassage.continuesUntil != null && now >= lastPassage.continuesUntil;
+  // Срок считается от конца программы, а им бывает и блокировка (`lastProgramEndAt`)
+  if (restartsNow && lastPassage.leadMagnetId && [...CONTINUABLE_END_STATUSES, "blocked"].includes(lastPassage.status))
+    return { kind: "restart", passageId: lastPassage.id, leadMagnetId: lastPassage.leadMagnetId };
+  if (!restartsNow && CONTINUABLE_END_STATUSES.includes(lastPassage.status)) return { kind: "continue", passageId: lastPassage.id };
   return { kind: "inbox" };
 }
 
@@ -81,6 +93,7 @@ export async function loadWithoutCodeHistory(
   const [passage] = await tx
     .select({
       id: passages.id,
+      leadMagnetId: passages.leadMagnetId,
       status: passages.status,
       startedAt: passages.startedAt,
       lastPersonMessageAt: passages.lastPersonMessageAt,
@@ -125,12 +138,21 @@ export async function loadWithoutCodeHistory(
   const moments = [passage.lastPersonMessageAt, lastBotMessageAt].filter((at): at is Date => at !== null);
   // Время начала пишет база, а не часы приложения: оно — только если в разговоре не было ни одного сообщения
   const lastActivityAt = moments.length > 0 ? new Date(Math.max(...moments.map((at) => at.getTime()))) : passage.startedAt;
+  // Закончившему программу режим возврата — из опубликованной версии; идущий и брошенный разговор — по своему снимку
+  const returnSettings = PROGRAM_END_STATUSES.includes(passage.status)
+    ? await returnSettingsAfterEnd(tx, passage.leadMagnetId, passage.settings)
+    : passage.settings;
   return {
     lastPassage: {
       id: passage.id,
+      leadMagnetId: passage.leadMagnetId,
       status: passage.status,
       lastActivityAt,
-      continuesAfterEnd: snapshotContinues(passage.settings),
+      continuesAfterEnd: snapshotContinues(returnSettings),
+      continuesUntil:
+        returnSettings.returnAfterProgram === "continue_then_restart"
+          ? returnRestartsAt(returnSettings, await lastProgramEndAt(tx, { id: personId, conversationsResetAt: resetAt }, passage.leadMagnetId))
+          : null,
       returnedAfterEnd: passage.returnedAfterEndAt !== null,
       reopensAnyTime: snapshotReopensAnyTime(passage.settings),
     },

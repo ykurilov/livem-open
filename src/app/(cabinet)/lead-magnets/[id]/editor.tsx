@@ -31,6 +31,7 @@ import {
 import { Alert, Button, cn } from "@/ui/primitives";
 import type { PreviewStatus } from "@/modules/consultant";
 import type { LeadMagnetSettings } from "@/modules/lead-magnets";
+import { agentContinuesAfterEnd } from "@/modules/lead-magnets/settings";
 import type { RoleSwapState } from "@/modules/role-swap";
 import type { FieldDefinition } from "@/modules/people";
 import { Tabs, TabsContent } from "@/ui";
@@ -657,7 +658,7 @@ export function Editor({
     });
   // Плашка конца — и в «Разговоре», и в тестовом чате доски: это один разговор
   const previewEnd = (chatId: string): PreviewEnd | null =>
-    preview.finished && chatId === preview.chatId ? { continues: draft.returnAfterProgram === "continue", reopen, reopening, error: reopenError } : null;
+    preview.finished && chatId === preview.chatId ? { continues: agentContinuesAfterEnd(draft), reopen, reopening, error: reopenError } : null;
 
   // Лента «Разговора» перечитывается без пересоздания чата (недописанная реплика остаётся в поле): на новом дне и при
   // возврате на вкладку — тот же разговор мог идти в тестовом чате доски

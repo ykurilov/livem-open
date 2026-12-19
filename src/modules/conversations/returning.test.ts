@@ -63,6 +63,13 @@ describe("сообщение без кода без идущего разгов�
     }
   });
 
+  it("«Продолжить, а через N дней — начать заново»: до срока — тот же разговор, со срока — лидмагнит заново", () => {
+    const lastPassage = { id: "p1", leadMagnetId: "lm1", status: "completed" as const, lastActivityAt: ago(14 * DAY), continuesAfterEnd: true };
+    const until = (at: Date) => whoWritesWithoutCode({ lastPassage: { ...lastPassage, continuesUntil: at }, lastMailingSentAt: null, lastStaffReplyAt: null, now: NOW });
+    expect(until(new Date(NOW.getTime() + 1))).toEqual({ kind: "continue", passageId: "p1" });
+    expect(until(NOW)).toEqual({ kind: "restart", passageId: "p1", leadMagnetId: "lm1" });
+  });
+
   it("«Агент продолжит разговор», но после конца ушла рассылка или ответил эксперт — во «Входящие»; заблокировал — тоже", () => {
     const lastPassage = { id: "p1", status: "completed" as const, lastActivityAt: ago(10 * DAY), continuesAfterEnd: true };
     expect(whoWritesWithoutCode({ lastPassage, lastMailingSentAt: ago(DAY), lastStaffReplyAt: null, now: NOW })).toEqual({ kind: "inbox" });

@@ -7,9 +7,15 @@ export {
   PROGRAM_DAY_STARTS_AT,
   PROGRAM_MAX_DAYS,
   PROGRAM_MIN_DAYS,
+  DEFAULT_RETURN_RESTART_AFTER_DAYS,
   RETURN_AFTER_PROGRAM_MODES,
   RETURN_GUIDANCE_MAX_LENGTH,
+  RETURN_RESTART_AFTER_DAYS_MAX,
   afterEndFor,
+  daysText,
+  agentContinuesAfterEnd,
+  returnModeAt,
+  returnRestartsAt,
   SIDE_TASKS_MAX_COUNT,
   SIDE_TASK_TEXT_MAX_LENGTH,
   STAGE_INSTRUCTION_MAX_LENGTH,
@@ -22,7 +28,7 @@ export {
   validateLeadMagnetSettings,
 } from "./settings";
 export type { RequiredTextSetting } from "./settings";
-export type { LeadMagnetSettings, OutreachSettings, ProgramSettings, ReturnAfterProgramMode, SideTask, Stage } from "./settings";
+export type { LeadMagnetSettings, OutreachSettings, ProgramSettings, ReturnAction, ReturnAfterProgramMode, SideTask, Stage } from "./settings";
 export { VERSION_SOURCES } from "./schema";
 export type { ManualEditNote, VersionSource } from "./schema";
 export {

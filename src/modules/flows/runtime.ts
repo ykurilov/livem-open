@@ -1,13 +1,14 @@
 import type { ModelChoice, ProviderFallbackConnection } from "@ykurilov/agent-chat-core";
 import { createAgentFlow, type AgentFlowHandle, type CanWriteNow, type FlowAttachment, type LoadedFlow } from "@ykurilov/agent-chat-flows";
-import type { AgentFlow } from "@ykurilov/agent-chat-flows/format";
+import type { AgentFlow, FlowAfterEnd } from "@ykurilov/agent-chat-flows/format";
 import { postgresFlowStore } from "@ykurilov/agent-chat-flows/postgres";
 import { eq } from "drizzle-orm";
 import type { Pool } from "pg";
 import { returnAfterEndRules } from "../consultant/after-end-rules";
 import { readPreviewConversation } from "../consultant/preview-store";
+import { passageSettingsNow } from "../conversations/program-return";
 import { passages } from "../conversations/schema";
-import { getLeadMagnet, getVersion, type LeadMagnetSettings } from "../lead-magnets";
+import { agentContinuesAfterEnd, getLeadMagnet, getVersion, type LeadMagnetSettings } from "../lead-magnets";
 import { getPerson } from "../people";
 import { isPreviewOwner } from "../platform/cabinet-owner";
 import type { Clock } from "../platform/clock";
@@ -101,10 +102,31 @@ export async function loadLeadMagnetFlow(db: Database, chatId: string): Promise<
 
 /** Что делать с вернувшимся после конца — из снимка прохождения чата или черновика тестового чата. */
 async function loadReturnSettings(db: Database, chatId: string): Promise<Partial<Pick<LeadMagnetSettings, "returnAfterProgram" | "returnGuidance">> | null> {
-  const [passage] = await db.select({ snapshotId: passages.snapshotId }).from(passages).where(eq(passages.chatId, chatId));
-  if (passage) return (await getVersion(db, passage.snapshotId))?.settings ?? null;
+  const [passage] = await db
+    .select({ snapshotId: passages.snapshotId, leadMagnetId: passages.leadMagnetId, status: passages.status })
+    .from(passages)
+    .where(eq(passages.chatId, chatId));
+  if (passage) {
+    const snapshot = await getVersion(db, passage.snapshotId);
+    // Режим возврата и указание о вернувшихся — из опубликованной версии (`passageSettingsNow`)
+    return snapshot && (await passageSettingsNow(db, passage, snapshot.settings)).settings;
+  }
   const preview = await readPreviewConversation(db, chatId);
   return (preview && (await getLeadMagnet(db, preview.leadMagnetId))?.draft) ?? null;
+}
+
+/**
+ * Отвечает ли агент закончившемуся разговору прохождения: по режиму возврата сейчас (`passageSettingsNow`). Эксперт
+ * сменил режим и опубликовал — закончившие раньше идут по новому. Тестовый чат «Проверки» — по своей версии (`undefined`).
+ */
+async function passageAfterEnd(db: Database, chatId: string): Promise<FlowAfterEnd | undefined> {
+  const [passage] = await db
+    .select({ snapshotId: passages.snapshotId, leadMagnetId: passages.leadMagnetId, status: passages.status })
+    .from(passages)
+    .where(eq(passages.chatId, chatId));
+  const snapshot = passage && (await getVersion(db, passage.snapshotId));
+  if (!snapshot) return undefined;
+  return agentContinuesAfterEnd((await passageSettingsNow(db, passage, snapshot.settings)).settings) ? "reply" : "silent";
 }
 
 /** Пауза человека не короче суток — агент получает факт о ней: сколько прошло и когда было прошлое сообщение. */
@@ -178,6 +200,8 @@ export function createLeadMagnetFlow(options: LeadMagnetFlowOptions): LeadMagnet
     pauseNotice: { after: PAUSE_NOTICE_AFTER },
     // «Агент продолжит разговор»: своё правило после конца с указанием эксперта; иначе — встроенное сценария
     afterEndRules: async ({ chatId }) => returnAfterEndRules(await loadReturnSettings(db, chatId)),
+    // Отвечать ли закончившемуся разговору — по режиму возврата опубликованной версии, а не закреплённой за чатом
+    afterEnd: async ({ chatId }) => passageAfterEnd(db, chatId),
     // Пояс человека ещё неизвестен (закрепление при входе по ссылке, до первого хода) — день считается по Москве
     defaultTimeZone: AGENT_TIME_ZONE,
     now: () => clock.now(),

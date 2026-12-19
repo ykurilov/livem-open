@@ -2,6 +2,8 @@ import type { AgentFlow, FlowCondition, FlowDuration, FlowExit, FlowNudges, Flow
 import { SALE_TAG, withLeadMagnetFlow } from "../flows";
 import {
   appendManualEditNotes,
+  DEFAULT_RETURN_RESTART_AFTER_DAYS,
+  daysText,
   getVersion,
   InvalidLeadMagnetSettingsError,
   lockLeadMagnet,
@@ -35,6 +37,7 @@ const RETURN_MODE_LABELS: Record<ReturnAfterProgramMode, string> = {
   continue: "Агент продолжит разговор",
   inbox: "Передать мне во «Входящие»",
   restart: "Начать заново",
+  continue_then_restart: "Продолжить, а через N дней — начать заново",
 };
 
 const WHOLE_TEXT_LIMIT = 120;
@@ -209,7 +212,10 @@ export function describeManualEdits(
   if (before.flow.common !== after.flow.common) notes.push(`Основная инструкция: ${quoteChange(before.flow.common, after.flow.common)}`);
   if (before.maxPersonMessages !== after.maxPersonMessages)
     notes.push(`Предел сообщений человека: было «${before.maxPersonMessages}» → стало «${after.maxPersonMessages}»`);
-  const returnMode = (s: LeadMagnetSettings) => RETURN_MODE_LABELS[s.returnAfterProgram ?? "inbox"];
+  const returnMode = (s: LeadMagnetSettings) =>
+    s.returnAfterProgram === "continue_then_restart"
+      ? `Продолжить, а через ${daysText(s.returnRestartAfterDays ?? DEFAULT_RETURN_RESTART_AFTER_DAYS)} — начать заново`
+      : RETURN_MODE_LABELS[s.returnAfterProgram ?? "inbox"];
   if (returnMode(before) !== returnMode(after))
     notes.push(`Если человек вернулся после конца: было «${returnMode(before)}» → стало «${returnMode(after)}»`);
   if ((before.returnGuidance ?? "") !== (after.returnGuidance ?? ""))

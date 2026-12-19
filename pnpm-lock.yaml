@@ -36,44 +36,44 @@ importers:
         specifier: npm:@ykurilov/tandem-ui@^0.7.0
         version: '@ykurilov/tandem-ui@0.7.0(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)'
       '@ykurilov/agent-chat-attachments':
-        specifier: 0.126.0
-        version: 0.126.0(@types/node@22.20.5)(@ykurilov/agent-chat-react@0.126.0(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(zod@4.6.5))(react@19.3.0)(vitest@5.0.3(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(vite@8.3.2(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)))
+        specifier: 0.127.0
+        version: 0.127.0(@types/node@22.20.5)(@ykurilov/agent-chat-react@0.127.0(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(zod@4.6.5))(react@19.3.0)(vitest@5.0.3(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(vite@8.3.2(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)))
       '@ykurilov/agent-chat-core':
-        specifier: 0.126.0
-        version: 0.126.0(vitest@5.0.3(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(vite@8.3.2(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)))
+        specifier: 0.127.0
+        version: 0.127.0(vitest@5.0.3(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(vite@8.3.2(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)))
       '@ykurilov/agent-chat-flows':
-        specifier: 0.126.0
-        version: 0.126.0(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(@ykurilov/agent-chat-react@0.126.0(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(zod@4.6.5))(better-sqlite3@13.0.3)(pg@8.23.1)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(vitest@5.0.3(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(vite@8.3.2(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)))
+        specifier: 0.127.0
+        version: 0.127.0(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(@ykurilov/agent-chat-react@0.127.0(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(zod@4.6.5))(better-sqlite3@13.0.3)(pg@8.23.1)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(vitest@5.0.3(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(vite@8.3.2(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)))
       '@ykurilov/agent-chat-image-library':
-        specifier: 0.126.0
-        version: 0.126.0(@ykurilov/agent-chat-react@0.126.0(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(zod@4.6.5))(react@19.3.0)
+        specifier: 0.127.0
+        version: 0.127.0(@ykurilov/agent-chat-react@0.127.0(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(zod@4.6.5))(react@19.3.0)
       '@ykurilov/agent-chat-limits':
-        specifier: 0.126.0
-        version: 0.126.0(vitest@5.0.3(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(vite@8.3.2(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)))
+        specifier: 0.127.0
+        version: 0.127.0(vitest@5.0.3(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(vite@8.3.2(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)))
       '@ykurilov/agent-chat-react':
-        specifier: 0.126.0
-        version: 0.126.0(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(zod@4.6.5)
+        specifier: 0.127.0
+        version: 0.127.0(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(zod@4.6.5)
       '@ykurilov/agent-chat-reply-check':
-        specifier: 0.126.0
-        version: 0.126.0(vitest@5.0.3(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(vite@8.3.2(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)))
+        specifier: 0.127.0
+        version: 0.127.0(vitest@5.0.3(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(vite@8.3.2(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)))
       '@ykurilov/agent-chat-server':
-        specifier: 0.126.0
-        version: 0.126.0(hono@4.13.12)(vitest@5.0.3(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(vite@8.3.2(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)))(zod@4.6.5)
+        specifier: 0.127.0
+        version: 0.127.0(hono@4.13.12)(vitest@5.0.3(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(vite@8.3.2(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)))(zod@4.6.5)
       '@ykurilov/agent-chat-skin-oduvanchik':
-        specifier: 0.126.0
-        version: 0.126.0(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(@ykurilov/agent-chat-flows@0.126.0(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(@ykurilov/agent-chat-react@0.126.0(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(zod@4.6.5))(better-sqlite3@13.0.3)(pg@8.23.1)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(vitest@5.0.3(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(vite@8.3.2(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15))))(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(zod@4.6.5)
+        specifier: 0.127.0
+        version: 0.127.0(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(@ykurilov/agent-chat-flows@0.127.0(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(@ykurilov/agent-chat-react@0.127.0(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(zod@4.6.5))(better-sqlite3@13.0.3)(pg@8.23.1)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(vitest@5.0.3(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(vite@8.3.2(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15))))(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(zod@4.6.5)
       '@ykurilov/agent-chat-storage-postgres':
-        specifier: 0.126.0
-        version: 0.126.0(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(better-sqlite3@13.0.3)(vitest@5.0.3(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(vite@8.3.2(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)))
+        specifier: 0.127.0
+        version: 0.127.0(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(better-sqlite3@13.0.3)(vitest@5.0.3(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(vite@8.3.2(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)))
       '@ykurilov/agent-chat-videos':
-        specifier: 0.126.0
-        version: 0.126.0(@ykurilov/agent-chat-react@0.126.0(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(zod@4.6.5))(react@19.3.0)
+        specifier: 0.127.0
+        version: 0.127.0(@ykurilov/agent-chat-react@0.127.0(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(zod@4.6.5))(react@19.3.0)
       '@ykurilov/agent-chat-voice':
-        specifier: 0.126.0
-        version: 0.126.0(hono@4.13.12)(vitest@5.0.3(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(vite@8.3.2(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)))(ws@8.22.2)
+        specifier: 0.127.0
+        version: 0.127.0(hono@4.13.12)(vitest@5.0.3(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(vite@8.3.2(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)))(ws@8.22.2)
       '@ykurilov/agent-chat-web-tools':
-        specifier: 0.126.0
-        version: 0.126.0(vitest@5.0.3(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(vite@8.3.2(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)))
+        specifier: 0.127.0
+        version: 0.127.0(vitest@5.0.3(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(vite@8.3.2(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)))
       '@ykurilov/ds-react':
         specifier: 0.7.0
         version: 0.7.0(@phosphor-icons/react@2.1.10(react-dom@19.3.0(react@19.3.0))(react@19.3.0))(@ykurilov/ds-tokens@0.2.1)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)
@@ -1862,11 +1862,11 @@ packages:
   '@xyflow/system@0.0.84':
     resolution: {integrity: sha512-96zfGFjH3oZ3T0MRdH4gJ0SlXuCIxbBuHVevZ4xry5UTxqjzjt010+LRdholgepq7jhrcaz1JNtzrETscwnkEA==}
 
-  '@ykurilov/agent-chat-attachments@0.126.0':
-    resolution: {integrity: sha512-oM1JVBnrvaxhr8GuJSKRd4oaGkIpIAPi9aDG0Lz1OOkQ2ICfVAwrbyjyV4vRYSxDP33mYjFyTa3lX4+istXx/Q==}
+  '@ykurilov/agent-chat-attachments@0.127.0':
+    resolution: {integrity: sha512-pXSTDtg/bkf30XX7/IaEhuNDxLaItMkG5QMGDBbZJgix5wb4wNesUg5vGYEonccUE4T74i1I+VMUhR9otUVqmA==}
     engines: {node: '>=22'}
     peerDependencies:
-      '@ykurilov/agent-chat-react': ^0.126.0
+      '@ykurilov/agent-chat-react': ^0.127.0
       react: ~19.0.1 || ~19.1.2 || ^19.2.1
       vitest: ^3.2.0 || ^4.0.0 || ^5.0.0
     peerDependenciesMeta:
@@ -1877,8 +1877,8 @@ packages:
       vitest:
         optional: true
 
-  '@ykurilov/agent-chat-core@0.126.0':
-    resolution: {integrity: sha512-uoMGpJ7kLI5+ppaamnXs933oWRdusrtmkaUQW2M44qpgJEjU1Pks0m34v1O9AQyMFQV/kBeQe6vA+5wmQMcJIg==}
+  '@ykurilov/agent-chat-core@0.127.0':
+    resolution: {integrity: sha512-MoN6eypo4W8e84VWcCHoqXuX2gqwKT0ztfQWjudAiM39Z4JetJil6PIFuS5Gl09qpg4jWYP/7ySjYzvgNlU0PQ==}
     engines: {node: '>=22'}
     peerDependencies:
       vitest: ^3.2.0 || ^4.0.0 || ^5.0.0
@@ -1886,11 +1886,11 @@ packages:
       vitest:
         optional: true
 
-  '@ykurilov/agent-chat-flows@0.126.0':
-    resolution: {integrity: sha512-kidPeZhPMpsmwVhI8GWMLkwcrB+AGwHwEvSu+0NsQFV+H6chgETsuRweLCgku+9jwkcgCwgaKsknKbcMoD+wFg==}
+  '@ykurilov/agent-chat-flows@0.127.0':
+    resolution: {integrity: sha512-W/b0FHe8sZPR+knP28DGmLzBxgTukm9RQpX2QF60RdcQ0l3yxNS+fJtk69hfha2HLY7VfJ2AtCPHLBlIIH9Ceg==}
     engines: {node: '>=22'}
     peerDependencies:
-      '@ykurilov/agent-chat-react': ^0.126.0
+      '@ykurilov/agent-chat-react': ^0.127.0
       better-sqlite3: ^13.0.3
       pg: ^8.23.0
       react: ~19.0.1 || ~19.1.2 || ^19.2.1
@@ -1904,11 +1904,11 @@ packages:
       react:
         optional: true
 
-  '@ykurilov/agent-chat-image-library@0.126.0':
-    resolution: {integrity: sha512-I7nhUcKiHCTmFMBCEtcnW/Yfo8xp6XOgxrm1M3KQHRAUphY3LK5sNaqtkepuYkcLRssrm3ba4WGe2gqp4B0NpQ==}
+  '@ykurilov/agent-chat-image-library@0.127.0':
+    resolution: {integrity: sha512-XKpOVuKKRqUbv1iaB8QqG3FDtungEegGxedKXXoJYW26yz9Ok9XR3gJA+JvwbkONXKHrxI94qro508sJxXSa3g==}
     engines: {node: '>=22'}
     peerDependencies:
-      '@ykurilov/agent-chat-react': ^0.126.0
+      '@ykurilov/agent-chat-react': ^0.127.0
       react: ~19.0.1 || ~19.1.2 || ^19.2.1
     peerDependenciesMeta:
       '@ykurilov/agent-chat-react':
@@ -1916,22 +1916,22 @@ packages:
       react:
         optional: true
 
-  '@ykurilov/agent-chat-limits@0.126.0':
-    resolution: {integrity: sha512-X4PbQoWQ0eikp5GOu3M+KWriwkC1fPHkBB70flIYrK4apS888V9UKaon9bnaKY+udOdSUxofXWslOp0OUaYz8A==}
+  '@ykurilov/agent-chat-limits@0.127.0':
+    resolution: {integrity: sha512-INp+Y4f0vXn60+HOSb4+7ftl1A8B32Js8kScfVsxCIHOIN8xmszzQy+k75cltaRnWm6dmSkTTK+krC9OxT8zCQ==}
     engines: {node: '>=22'}
 
-  '@ykurilov/agent-chat-react@0.126.0':
-    resolution: {integrity: sha512-qWTga5vC0a7TwduLZ7gKtGmjad6Goo7IwBZSPY1sxfBOWJzTzQ3Af26nf0pF2uI6q1eae2Unl0IaOMuxEbEX7g==}
+  '@ykurilov/agent-chat-react@0.127.0':
+    resolution: {integrity: sha512-ZzkgvOIvScVAQKCkw2jNuJcjpmwHmmTQolkRd6nq+MQCD8ypVAIquVCeSCNl7apByLNBV40McqKFEJUVtd5GHA==}
     engines: {node: '>=22'}
     peerDependencies:
       react: ~19.0.1 || ~19.1.2 || ^19.2.1
 
-  '@ykurilov/agent-chat-reply-check@0.126.0':
-    resolution: {integrity: sha512-NYSaQBaBd+OZCfkwDjQa0QbgeW3wxfRH3Eve2aIEVlIN5szWmqac5fzyOYbRx0uZm+s1bRN2W8SeBFSGmCgW9g==}
+  '@ykurilov/agent-chat-reply-check@0.127.0':
+    resolution: {integrity: sha512-aU3m3o6ZlmSBY6uEUIrxhgL4GFV7+rusgXN/wWgUpKa9FdBu/kcrtyHlLvvgh0AICDI+Lnh+N/O5HODwdbkrsw==}
     engines: {node: '>=22'}
 
-  '@ykurilov/agent-chat-server@0.126.0':
-    resolution: {integrity: sha512-PTXcpBv0LbsKHYA+tr3edhaIfPh7g+ZqFi8fN2iJ7r68+Epek3a8xRkOr5qI/DXLddp9Iesv8UG4J/FtMVMSMA==}
+  '@ykurilov/agent-chat-server@0.127.0':
+    resolution: {integrity: sha512-JglH2Q2xE8/hZvX8H2vC4b2WTARN0WMhdTaRQ6XW1of/Pa3bDlFHtOG+9ZaMDTaE61Tb1alaF19mEris1rYBqw==}
     engines: {node: '>=22'}
     peerDependencies:
       hono: ^4.13.10
@@ -1939,12 +1939,12 @@ packages:
       hono:
         optional: true
 
-  '@ykurilov/agent-chat-skin-oduvanchik@0.126.0':
-    resolution: {integrity: sha512-qDPNEkuK650Y1B/YCPLlJWMVcOXHy73NLW6ZSHXlfe0+vv3unrmV8NSoxqrKPRrKZHkMzzhmnr1gqb2KHJFnJQ==}
+  '@ykurilov/agent-chat-skin-oduvanchik@0.127.0':
+    resolution: {integrity: sha512-hSXWPUmZzm0+nATyqK90tol08wbjrzYxSsYEcAycGPoeCMS47q84/BgA78Aun0K+1Xkp7RZ2uDX/GD1qpzWLCA==}
     engines: {node: '>=22'}
     peerDependencies:
-      '@ykurilov/agent-chat-flows': ^0.126.0
-      '@ykurilov/agent-chat-sandbox': ^0.126.0
+      '@ykurilov/agent-chat-flows': ^0.127.0
+      '@ykurilov/agent-chat-sandbox': ^0.127.0
       react: ~19.0.1 || ~19.1.2 || ^19.2.1
       react-dom: ~19.0.1 || ~19.1.2 || ^19.2.1
     peerDependenciesMeta:
@@ -1953,15 +1953,15 @@ packages:
       '@ykurilov/agent-chat-sandbox':
         optional: true
 
-  '@ykurilov/agent-chat-storage-postgres@0.126.0':
-    resolution: {integrity: sha512-EuW7krpiahGC2B9RxMiWuN/ud4SMwMWm2jrpJXOEHf5Fl3S4LWIvB9jz36xGkUVJmyIPmVE7Y7yLcA5e5JA0ew==}
+  '@ykurilov/agent-chat-storage-postgres@0.127.0':
+    resolution: {integrity: sha512-EsT7Td7Rfo1lrU2OzQRpt8DReiYE2Ze8T1iAGb05uipagJPBk2qK8wSPyt6M7tk/2UbxHXTlwnOKcLVsDgh2/Q==}
     engines: {node: '>=22'}
 
-  '@ykurilov/agent-chat-videos@0.126.0':
-    resolution: {integrity: sha512-aEiuU3G0wg+ubJgCB4cHyxB+3X2BeBbgjTsKZbOYNzCm51jVX9CHnBnk4U5Ra+809Js/dw1UYKCOpnYji0G+/w==}
+  '@ykurilov/agent-chat-videos@0.127.0':
+    resolution: {integrity: sha512-1NGQSHnsAhHN7W/d3RVUV48pgWVech0t2wNd9qwgCKKhheszS3iBPZ/IE0f1RyYtONQylOh8h/2WXEpUNzwyhw==}
     engines: {node: '>=22'}
     peerDependencies:
-      '@ykurilov/agent-chat-react': ^0.126.0
+      '@ykurilov/agent-chat-react': ^0.127.0
       react: ~19.0.1 || ~19.1.2 || ^19.2.1
     peerDependenciesMeta:
       '@ykurilov/agent-chat-react':
@@ -1969,8 +1969,8 @@ packages:
       react:
         optional: true
 
-  '@ykurilov/agent-chat-voice@0.126.0':
-    resolution: {integrity: sha512-MpcmP4Cl1RQUpubM77Nbwsz125WJ53OSvHNMbui8YSfA0NFLg/XIgDDKvHafXtAvTcvWgPX6r4jESg0v5TotFA==}
+  '@ykurilov/agent-chat-voice@0.127.0':
+    resolution: {integrity: sha512-bmE6oFPkhmy2ZZ5iSSpdrK/KQbj6b5sxS3NaAEIZLAVwdMnkzwDvxRSTj43AztNIXd/7ghpxqZl/JTJD5ZAq4A==}
     engines: {node: '>=22'}
     peerDependencies:
       hono: ^4.13.10
@@ -1981,8 +1981,8 @@ packages:
       ws:
         optional: true
 
-  '@ykurilov/agent-chat-web-tools@0.126.0':
-    resolution: {integrity: sha512-00WL4hm5g5CiLqGzdf7aIejd3Fd91eZRiWG9BtVBUQ9pYpKtYwGgH8FhnY/hx+am67XwwZrPp9KmW8mqLRhKOQ==}
+  '@ykurilov/agent-chat-web-tools@0.127.0':
+    resolution: {integrity: sha512-bkYh/tvh6eh292y5JRHQNEPAFiUsonmR9UlvVw6tojiAJtuLx45kEMg+wFVj3xkn3TVVc88DKnICQgQh7czDQw==}
     engines: {node: '>=22'}
 
   '@ykurilov/ds-react@0.7.0':
@@ -2592,9 +2592,6 @@ packages:
 
   mdast-util-to-hast@13.2.1:
     resolution: {integrity: sha512-cctsq2wp5vTsLIcaymblUriiTcZd0CwWtCbLvrOzYCDZoWyMNV8sZ7krj09FSnsiJi3WVsHLM4k6Dq/yaPyCXA==}
-
-  mdast-util-to-markdown@2.2.1:
-    resolution: {integrity: sha512-ThatlCBxG2GE+mljhNSfZPv56d3QrGiRh97jjYgIk80IzS4uU6d7cHAaexCYSAmUCCcOs3grJ07kX3oTGsFUOw==}
 
   mdast-util-to-markdown@2.2.6:
     resolution: {integrity: sha512-GDbyC4afP2aT/HEji0xCZw2EC3rx38tYMXPPM9nMPEVd9VF1876GjqxxIgne6IwrmywDRbMv4p1+uBNrmmAROA==}
@@ -4575,20 +4572,20 @@ snapshots:
       d3-selection: 3.0.1
       d3-zoom: 3.0.1
 
-  '@ykurilov/agent-chat-attachments@0.126.0(@types/node@22.20.5)(@ykurilov/agent-chat-react@0.126.0(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(zod@4.6.5))(react@19.3.0)(vitest@5.0.3(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(vite@8.3.2(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)))':
+  '@ykurilov/agent-chat-attachments@0.127.0(@types/node@22.20.5)(@ykurilov/agent-chat-react@0.127.0(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(zod@4.6.5))(react@19.3.0)(vitest@5.0.3(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(vite@8.3.2(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)))':
     dependencies:
-      '@ykurilov/agent-chat-core': 0.126.0(vitest@5.0.3(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(vite@8.3.2(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)))
+      '@ykurilov/agent-chat-core': 0.127.0(vitest@5.0.3(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(vite@8.3.2(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)))
       sharp: 0.35.6(@types/node@22.20.5)
       unpdf: 1.9.1
     optionalDependencies:
-      '@ykurilov/agent-chat-react': 0.126.0(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(zod@4.6.5)
+      '@ykurilov/agent-chat-react': 0.127.0(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(zod@4.6.5)
       react: 19.3.0
       vitest: 5.0.3(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(vite@8.3.2(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15))
     transitivePeerDependencies:
       - '@napi-rs/canvas'
       - '@types/node'
 
-  '@ykurilov/agent-chat-core@0.126.0(vitest@5.0.3(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(vite@8.3.2(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)))':
+  '@ykurilov/agent-chat-core@0.127.0(vitest@5.0.3(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(vite@8.3.2(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)))':
     dependencies:
       '@ai-sdk/deepseek': 3.0.56(zod@4.6.5)
       '@ai-sdk/fireworks': 3.0.62(zod@4.6.5)
@@ -4600,15 +4597,15 @@ snapshots:
     optionalDependencies:
       vitest: 5.0.3(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(vite@8.3.2(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15))
 
-  '@ykurilov/agent-chat-flows@0.126.0(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(@ykurilov/agent-chat-react@0.126.0(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(zod@4.6.5))(better-sqlite3@13.0.3)(pg@8.23.1)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(vitest@5.0.3(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(vite@8.3.2(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)))':
+  '@ykurilov/agent-chat-flows@0.127.0(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(@ykurilov/agent-chat-react@0.127.0(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(zod@4.6.5))(better-sqlite3@13.0.3)(pg@8.23.1)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(vitest@5.0.3(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(vite@8.3.2(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)))':
     dependencies:
       '@xyflow/react': 12.12.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)
-      '@ykurilov/agent-chat-core': 0.126.0(vitest@5.0.3(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(vite@8.3.2(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)))
+      '@ykurilov/agent-chat-core': 0.127.0(vitest@5.0.3(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(vite@8.3.2(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)))
       ai: 7.0.122(zod@4.6.5)
       drizzle-orm: 0.45.3(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(better-sqlite3@13.0.3)(pg@8.23.1)
       zod: 4.6.5
     optionalDependencies:
-      '@ykurilov/agent-chat-react': 0.126.0(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(zod@4.6.5)
+      '@ykurilov/agent-chat-react': 0.127.0(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(zod@4.6.5)
       better-sqlite3: 13.0.3
       pg: 8.23.1
       react: 19.3.0
@@ -4647,21 +4644,21 @@ snapshots:
       - sqlite3
       - vitest
 
-  '@ykurilov/agent-chat-image-library@0.126.0(@ykurilov/agent-chat-react@0.126.0(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(zod@4.6.5))(react@19.3.0)':
+  '@ykurilov/agent-chat-image-library@0.127.0(@ykurilov/agent-chat-react@0.127.0(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(zod@4.6.5))(react@19.3.0)':
     dependencies:
       ai: 7.0.122(zod@4.6.5)
       zod: 4.6.5
     optionalDependencies:
-      '@ykurilov/agent-chat-react': 0.126.0(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(zod@4.6.5)
+      '@ykurilov/agent-chat-react': 0.127.0(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(zod@4.6.5)
       react: 19.3.0
 
-  '@ykurilov/agent-chat-limits@0.126.0(vitest@5.0.3(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(vite@8.3.2(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)))':
+  '@ykurilov/agent-chat-limits@0.127.0(vitest@5.0.3(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(vite@8.3.2(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)))':
     dependencies:
-      '@ykurilov/agent-chat-core': 0.126.0(vitest@5.0.3(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(vite@8.3.2(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)))
+      '@ykurilov/agent-chat-core': 0.127.0(vitest@5.0.3(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(vite@8.3.2(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)))
     transitivePeerDependencies:
       - vitest
 
-  '@ykurilov/agent-chat-react@0.126.0(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(zod@4.6.5)':
+  '@ykurilov/agent-chat-react@0.127.0(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(zod@4.6.5)':
     dependencies:
       '@ai-sdk/react': 4.0.125(react@19.3.0)(zod@4.6.5)
       ai: 7.0.122(zod@4.6.5)
@@ -4676,15 +4673,15 @@ snapshots:
       - vue
       - zod
 
-  '@ykurilov/agent-chat-reply-check@0.126.0(vitest@5.0.3(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(vite@8.3.2(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)))':
+  '@ykurilov/agent-chat-reply-check@0.127.0(vitest@5.0.3(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(vite@8.3.2(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)))':
     dependencies:
-      '@ykurilov/agent-chat-core': 0.126.0(vitest@5.0.3(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(vite@8.3.2(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)))
+      '@ykurilov/agent-chat-core': 0.127.0(vitest@5.0.3(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(vite@8.3.2(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)))
     transitivePeerDependencies:
       - vitest
 
-  '@ykurilov/agent-chat-server@0.126.0(hono@4.13.12)(vitest@5.0.3(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(vite@8.3.2(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)))(zod@4.6.5)':
+  '@ykurilov/agent-chat-server@0.127.0(hono@4.13.12)(vitest@5.0.3(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(vite@8.3.2(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)))(zod@4.6.5)':
     dependencies:
-      '@ykurilov/agent-chat-core': 0.126.0(vitest@5.0.3(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(vite@8.3.2(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)))
+      '@ykurilov/agent-chat-core': 0.127.0(vitest@5.0.3(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(vite@8.3.2(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)))
       ai: 7.0.122(zod@4.6.5)
     optionalDependencies:
       hono: 4.13.12
@@ -4692,13 +4689,13 @@ snapshots:
       - vitest
       - zod
 
-  '@ykurilov/agent-chat-skin-oduvanchik@0.126.0(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(@ykurilov/agent-chat-flows@0.126.0(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(@ykurilov/agent-chat-react@0.126.0(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(zod@4.6.5))(better-sqlite3@13.0.3)(pg@8.23.1)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(vitest@5.0.3(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(vite@8.3.2(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15))))(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(zod@4.6.5)':
+  '@ykurilov/agent-chat-skin-oduvanchik@0.127.0(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(@ykurilov/agent-chat-flows@0.127.0(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(@ykurilov/agent-chat-react@0.127.0(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(zod@4.6.5))(better-sqlite3@13.0.3)(pg@8.23.1)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(vitest@5.0.3(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(vite@8.3.2(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15))))(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(zod@4.6.5)':
     dependencies:
       '@phosphor-icons/react': 2.1.10(react-dom@19.3.0(react@19.3.0))(react@19.3.0)
       '@radix-ui/react-dialog': 1.1.23(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)
       '@radix-ui/react-dropdown-menu': 2.1.24(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)
       '@tandem/ui': '@ykurilov/tandem-ui@0.7.0(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)'
-      '@ykurilov/agent-chat-react': 0.126.0(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(zod@4.6.5)
+      '@ykurilov/agent-chat-react': 0.127.0(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(zod@4.6.5)
       '@ykurilov/ds-react': 0.7.0(@phosphor-icons/react@2.1.10(react-dom@19.3.0(react@19.3.0))(react@19.3.0))(@ykurilov/ds-tokens@0.2.1)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)
       '@ykurilov/ds-tokens': 0.2.1
       class-variance-authority: 0.7.1
@@ -4710,7 +4707,7 @@ snapshots:
       react-markdown: 10.1.0(@types/react@19.3.0)(react@19.3.0)
       remark-gfm: 4.0.1
     optionalDependencies:
-      '@ykurilov/agent-chat-flows': 0.126.0(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(@ykurilov/agent-chat-react@0.126.0(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(zod@4.6.5))(better-sqlite3@13.0.3)(pg@8.23.1)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(vitest@5.0.3(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(vite@8.3.2(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)))
+      '@ykurilov/agent-chat-flows': 0.127.0(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(@ykurilov/agent-chat-react@0.127.0(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(zod@4.6.5))(better-sqlite3@13.0.3)(pg@8.23.1)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(vitest@5.0.3(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(vite@8.3.2(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)))
     transitivePeerDependencies:
       - '@angular/common'
       - '@angular/core'
@@ -4722,9 +4719,9 @@ snapshots:
       - vue
       - zod
 
-  '@ykurilov/agent-chat-storage-postgres@0.126.0(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(better-sqlite3@13.0.3)(vitest@5.0.3(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(vite@8.3.2(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)))':
+  '@ykurilov/agent-chat-storage-postgres@0.127.0(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(better-sqlite3@13.0.3)(vitest@5.0.3(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(vite@8.3.2(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)))':
     dependencies:
-      '@ykurilov/agent-chat-core': 0.126.0(vitest@5.0.3(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(vite@8.3.2(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)))
+      '@ykurilov/agent-chat-core': 0.127.0(vitest@5.0.3(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(vite@8.3.2(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)))
       drizzle-orm: 0.45.3(@opentelemetry/api@1.9.1)(@types/pg@8.23.1)(better-sqlite3@13.0.3)(pg@8.23.1)
       pg: 8.23.1
     transitivePeerDependencies:
@@ -4760,26 +4757,26 @@ snapshots:
       - sqlite3
       - vitest
 
-  '@ykurilov/agent-chat-videos@0.126.0(@ykurilov/agent-chat-react@0.126.0(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(zod@4.6.5))(react@19.3.0)':
+  '@ykurilov/agent-chat-videos@0.127.0(@ykurilov/agent-chat-react@0.127.0(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(zod@4.6.5))(react@19.3.0)':
     dependencies:
       ai: 7.0.122(zod@4.6.5)
       zod: 4.6.5
     optionalDependencies:
-      '@ykurilov/agent-chat-react': 0.126.0(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(zod@4.6.5)
+      '@ykurilov/agent-chat-react': 0.127.0(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(zod@4.6.5)
       react: 19.3.0
 
-  '@ykurilov/agent-chat-voice@0.126.0(hono@4.13.12)(vitest@5.0.3(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(vite@8.3.2(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)))(ws@8.22.2)':
+  '@ykurilov/agent-chat-voice@0.127.0(hono@4.13.12)(vitest@5.0.3(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(vite@8.3.2(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)))(ws@8.22.2)':
     dependencies:
-      '@ykurilov/agent-chat-core': 0.126.0(vitest@5.0.3(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(vite@8.3.2(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)))
+      '@ykurilov/agent-chat-core': 0.127.0(vitest@5.0.3(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(vite@8.3.2(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)))
     optionalDependencies:
       hono: 4.13.12
       ws: 8.22.2
     transitivePeerDependencies:
       - vitest
 
-  '@ykurilov/agent-chat-web-tools@0.126.0(vitest@5.0.3(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(vite@8.3.2(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)))':
+  '@ykurilov/agent-chat-web-tools@0.127.0(vitest@5.0.3(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(vite@8.3.2(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)))':
     dependencies:
-      '@ykurilov/agent-chat-core': 0.126.0(vitest@5.0.3(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(vite@8.3.2(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)))
+      '@ykurilov/agent-chat-core': 0.127.0(vitest@5.0.3(@opentelemetry/api@1.9.1)(@types/node@22.20.5)(vite@8.3.2(@types/node@22.20.5)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)))
       ai: 7.0.122(zod@4.6.5)
       undici: 7.30.5
       zod: 4.6.5
@@ -5359,7 +5356,7 @@ snapshots:
       '@types/mdast': 4.0.4
       devlop: 1.1.0
       mdast-util-from-markdown: 2.1.0
-      mdast-util-to-markdown: 2.2.1
+      mdast-util-to-markdown: 2.2.6
     transitivePeerDependencies:
       - supports-color
 
@@ -5372,7 +5369,7 @@ snapshots:
       ccount: 2.0.1
       devlop: 1.1.0
       mdast-util-from-markdown: 2.1.0
-      mdast-util-to-markdown: 2.2.1
+      mdast-util-to-markdown: 2.2.6
       parse-entities: 4.0.2
       stringify-entities: 4.0.4
       unist-util-stringify-position: 4.0.0
@@ -5387,7 +5384,7 @@ snapshots:
       '@types/mdast': 4.0.4
       devlop: 1.1.0
       mdast-util-from-markdown: 2.1.0
-      mdast-util-to-markdown: 2.2.1
+      mdast-util-to-markdown: 2.2.6
     transitivePeerDependencies:
       - supports-color
 
@@ -5407,20 +5404,6 @@ snapshots:
       unist-util-position: 5.0.0
       unist-util-visit: 5.2.0
       vfile: 6.0.3
-
-  mdast-util-to-markdown@2.2.1:
-    dependencies:
-      '@types/mdast': 4.0.4
-      '@types/unist': 3.0.3
-      longest-streak: 3.1.0
-      mdast-util-phrasing: 4.1.0
-      mdast-util-to-string: 4.0.0
-      micromark-util-character: 2.1.1
-      micromark-util-classify-character: 2.0.1
-      micromark-util-decode-string: 2.0.1
-      micromark-util-html-tag-name: 2.0.1
-      unist-util-visit: 5.2.0
-      zwitch: 2.0.4
 
   mdast-util-to-markdown@2.2.6:
     dependencies:

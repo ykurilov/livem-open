@@ -8,14 +8,13 @@ import { handedOffPerson, handoffStateForVisitor, lastTakenHandoffId, type WebCh
 
 export type { WebChatHandoffState };
 import { bots, outboundMessages } from "../channels/schema";
-import { continuableOfLeadMagnet, conversationGoesOn, snapshotContinues } from "../conversations/after-end";
-import { programEnded, restartsAfterProgram, returnGoesToInbox } from "../conversations/program-return";
+import { continuableOfLeadMagnet, conversationGoesOn } from "../conversations/after-end";
+import { programEnded, restartsAfterProgram, returnActionOf, returnGoesToInbox } from "../conversations/program-return";
 import { publishedByCode } from "../conversations/router";
 import { loadWithoutCodeHistory, whoWritesWithoutCode } from "../conversations/returning";
 import { chatOwnerOf, inboundMessages, passages } from "../conversations/schema";
 import { acceptChannelEvents } from "../conversations/webhook";
 import { passagesAfterStartOver, startConversationsOver } from "../conversations/start-over";
-import { getVersion } from "../lead-magnets";
 import { findEntryLinkByCode } from "../lead-magnets/links";
 import { entryLinks, leadMagnets, leadMagnetVersions } from "../lead-magnets/schema";
 import { entryParamsFromPairs, hasEntryParams } from "../entry-params";
@@ -272,10 +271,10 @@ export async function openWebChat(
   if (elsewhere) return { kind: "closed", token, issued: issuedToken !== null, ...elsewhere };
   if (visitor.lastCode !== code) await deps.db.update(webChatVisitors).set({ lastCode: code }).where(eq(webChatVisitors.id, visitor.id));
   // Этот разговор продолжается после конца, а сообщение без кода ушло бы не в него: старт с кодом возвращает в него
-  const resumesHere = person && continuing?.leadMagnetId !== target.leadMagnetId ? await resumesAfterEnd(deps.db, person, target) : false;
+  const resumesHere = person && continuing?.leadMagnetId !== target.leadMagnetId ? await resumesAfterEnd(deps.db, person, target, now) : false;
   // Программа этого лидмагнита закончилась, а он велит начинать заново: открыть ссылку — как `/start <код>` в мессенджере.
   // Нажатие на уведомление или значок на экране «Домой» — не ссылка: человек читает ответ эксперта, рассылку, переписку
-  const restarts = person && history && !input.fromNotification && !input.fromHomeScreen ? await restartsAfterEnd(deps.db, person, target, history) : false;
+  const restarts = person && history && !input.fromNotification && !input.fromHomeScreen ? await restartsAfterEnd(deps.db, person, target, history, now) : false;
   // Продолжается другой разговор (идёт или брошен недавно) — сообщение отсюда ушло бы в него: этот начинается, как по ссылке
   if ((!history?.hadThis || otherContinues || resumesHere || restarts) && !inMessenger) {
     // Новое положение дел (другой разговор начался или вернулся после конца, сброс) — новое событие; то же самое — повтор отсекается
@@ -351,13 +350,14 @@ async function passageHistory(db: DatabaseExecutor, person: NonNullable<Awaited<
   };
 }
 
-/** Последний разговор этого лидмагнита закончился, а опубликованный велит продолжать его («Агент продолжит разговор»). */
+/** Последний разговор этого лидмагнита закончился, а опубликованный велит продолжать его сейчас («Агент продолжит разговор», N дней ещё не прошло). */
 async function resumesAfterEnd(
   db: DatabaseExecutor,
   person: Pick<typeof people.$inferSelect, "id" | "conversationsResetAt">,
   target: { leadMagnetId: string; snapshotId: string },
+  now: Date,
 ): Promise<boolean> {
-  if (!snapshotContinues((await getVersion(db, target.snapshotId))?.settings)) return false;
+  if ((await returnActionOf(db, person, target, now)) !== "continue") return false;
   return (await continuableOfLeadMagnet(db, person, target.leadMagnetId)) !== null;
 }
 
@@ -373,9 +373,10 @@ async function restartsAfterEnd(
   person: Pick<typeof people.$inferSelect, "id" | "conversationsResetAt">,
   target: { leadMagnetId: string; snapshotId: string },
   history: PassageHistory,
+  now: Date,
 ): Promise<boolean> {
   if (!programFinished(history)) return false;
-  return (await restartsAfterProgram(db, target.snapshotId)) && (await programEnded(db, person, target.leadMagnetId));
+  return (await restartsAfterProgram(db, person, target, now)) && (await programEnded(db, person, target.leadMagnetId));
 }
 
 /**
@@ -723,8 +724,8 @@ export async function webChatElsewhere(
   if (!continuing || continuing.leadMagnetId === leadMagnetId) return null;
   // Опубликованный по ссылке начинается заново, бросая текущий, — кроме законченной программы с возвратом во «Входящие»;
   // разговор, который агент продолжает после конца, ссылка возвращает
-  if (published && (await resumesAfterEnd(db, person, published))) return null;
-  if (published && options.linkRestarts !== false && !(await returnGoesToInbox(db, person, published))) return null;
+  if (published && (await resumesAfterEnd(db, person, published, now))) return null;
+  if (published && options.linkRestarts !== false && !(await returnGoesToInbox(db, person, published, now))) return null;
   return { title, current: continuing.current };
 }
 

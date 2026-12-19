@@ -1,8 +1,10 @@
 import { and, desc, eq, inArray, isNotNull, or, type SQL } from "drizzle-orm";
 import { leadMagnetVersions } from "../lead-magnets/schema";
+import { agentContinuesAfterEnd } from "../lead-magnets/settings";
 import type { DatabaseExecutor } from "../platform/db";
 import { noteReturnAfterEnd } from "./passage-returns";
 import { passages, type PassageStatus } from "./schema";
+import { returnSettingsAfterEnd } from "./program-return";
 import { passagesAfterStartOver } from "./start-over";
 
 /** Конец, после которого агент может продолжить разговор: согласие (и предел сообщений) или срок программы. */
@@ -29,14 +31,17 @@ export function conversationGoesOnSql(): SQL {
   )!;
 }
 
-/** Снимок лидмагнита велит продолжить разговор с вернувшимся («Агент продолжит разговор»). */
+/**
+ * Снимок лидмагнита велит продолжить разговор с вернувшимся: «Агент продолжит разговор» или «Продолжить, а через N дней —
+ * начать заново» (давность конца проверяет тот, кто решает, куда идёт возврат).
+ */
 export function snapshotContinues(settings: { returnAfterProgram?: string } | null | undefined): boolean {
-  return settings?.returnAfterProgram === "continue";
+  return agentContinuesAfterEnd(settings);
 }
 
 /**
- * Последнее прохождение человека в этом лидмагните закончилось так, что агент его продолжает: согласием или сроком, на
- * снимке с «Агент продолжит разговор». Прохождения до «Начать заново» не считаются. Нет — `null`.
+ * Последнее прохождение человека в этом лидмагните закончилось так, что агент его продолжает: согласием или сроком, а
+ * режим возврата (опубликованной версии, `returnSettingsAfterEnd`) — «Агент продолжит разговор». Прохождения до «Начать заново» не считаются. Нет — `null`.
  */
 export async function continuableOfLeadMagnet(
   tx: DatabaseExecutor,
@@ -50,7 +55,8 @@ export async function continuableOfLeadMagnet(
     .where(passagesAfterStartOver(person.conversationsResetAt, and(eq(passages.personId, person.id), eq(passages.leadMagnetId, leadMagnetId))))
     .orderBy(desc(passages.startedAt))
     .limit(1);
-  return last && CONTINUABLE_END_STATUSES.includes(last.status) && snapshotContinues(last.settings) ? { id: last.id } : null;
+  if (!last || !CONTINUABLE_END_STATUSES.includes(last.status)) return null;
+  return snapshotContinues(await returnSettingsAfterEnd(tx, leadMagnetId, last.settings)) ? { id: last.id } : null;
 }
 
 /** Человек вернулся в законченное прохождение: отметка возврата, время его сообщения и возврат для отчёта. */

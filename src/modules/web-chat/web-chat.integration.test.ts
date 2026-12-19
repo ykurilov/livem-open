@@ -510,6 +510,24 @@ describe("веб-чат лидмагнита", () => {
     expect(await kit.db.select({ status: passages.status }).from(passages).where(eq(passages.leadMagnetId, dance.leadMagnetId))).toEqual([{ status: "not_completed" }]);
   });
 
+  it("«Продолжить, а через N дней — начать заново»: ссылка через 13 дней после конца — тот же разговор, через 14 — заново", async () => {
+    const DAY = 24 * 60 * 60_000;
+    const lead = await kit.publish({ name: "Марафон", program: newProgramSettings(3), returnAfterProgram: "continue_then_restart" });
+    const opened = await open(lead.code);
+    const endedAt = kit.clock.now();
+    await kit.db.update(passages).set({ status: "completed", endedAt, nextReminderAt: null }).where(eq(passages.leadMagnetId, lead.leadMagnetId));
+    const statuses = async () =>
+      (await kit.db.select({ status: passages.status }).from(passages).where(eq(passages.leadMagnetId, lead.leadMagnetId)).orderBy(passages.startedAt)).map((row) => row.status);
+
+    kit.clock.set(new Date(endedAt.getTime() + 13 * DAY));
+    await open(lead.code, opened.token);
+    expect(await statuses()).toEqual(["completed"]);
+
+    kit.clock.set(new Date(endedAt.getTime() + 14 * DAY));
+    await open(lead.code, opened.token);
+    expect(await statuses()).toEqual(["completed", "active"]);
+  });
+
   it("подписка на уведомления — за одним посетителем: тот же браузер с новым посетителем забирает её у прежнего", async () => {
     const lead = await kit.publish();
     const before = await open(lead.code);

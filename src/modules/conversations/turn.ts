@@ -13,6 +13,7 @@ import { ConsultantTurnFailedError, type HeadlessConsultant, type TurnAnswer } f
 import type { AgentFlowHandle } from "@ykurilov/agent-chat-flows";
 import { PROGRAM_DAY_START } from "../flows";
 import { getVersion, type LeadMagnetSettings } from "../lead-magnets";
+import { passageSettingsNow } from "./program-return";
 import { people } from "../people";
 import type { Clock } from "../platform/clock";
 import type { Database } from "../platform/db";
@@ -86,6 +87,8 @@ type Claim =
       kind: "turn";
       passage: PassageRow;
       settings: LeadMagnetSettings;
+      /** Ключ настроек для кэша служб консультанта (`passageSettingsNow`). */
+      settingsKey: string;
       messages: InboundRow[];
       /** Сообщения уже отмечены ходом, который не дошёл до ответа: повтор отвечает на них. */
       turnId?: string;
@@ -587,7 +590,7 @@ async function askConsultant(deps: TurnDependencies, claim: TurnClaim): Promise<
     : { messages: claim.messages, images: new Map() };
   const timeZone = await timeZoneOf(deps, passage.personId);
   return deps.consultant.runTurn({
-    snapshotId: passage.snapshotId,
+    snapshotId: claim.settingsKey,
     settings,
     ownerId: chatOwnerOf(passage),
     chatId: passage.chatId,
@@ -648,6 +651,8 @@ async function claimTurn(deps: TurnDependencies, passageId: string): Promise<Cla
     const snapshot = await getVersion(tx, passage.snapshotId);
     if (!snapshot) throw new Error(`Снимок ${passage.snapshotId} не найден`);
     const messages = unfinished ? waiting.filter((message) => message.turnId === unfinished) : waiting;
-    return { kind: "turn", passage, settings: snapshot.settings, messages, ...(unfinished && { turnId: unfinished }) };
+    // Вернувшийся после конца программы — по режиму возврата опубликованной версии
+    const now = await passageSettingsNow(tx, passage, snapshot.settings);
+    return { kind: "turn", passage, settings: now.settings, settingsKey: now.key, messages, ...(unfinished && { turnId: unfinished }) };
   });
 }

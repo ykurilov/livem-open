@@ -1,4 +1,4 @@
-import type { LeadMagnetSettings } from "../lead-magnets/settings";
+import { agentContinuesAfterEnd, type LeadMagnetSettings } from "../lead-magnets/settings";
 import { HAND_TO_EXPERT_TOOL } from "./expert-handover";
 
 type ReturnSettings = Partial<Pick<LeadMagnetSettings, "returnAfterProgram" | "returnGuidance">>;
@@ -9,8 +9,8 @@ type ReturnSettings = Partial<Pick<LeadMagnetSettings, "returnAfterProgram" | "r
  * правило сценария встроенное.
  */
 export function returnAfterEndRules(settings: ReturnSettings | null): string | null {
-  if (settings?.returnAfterProgram !== "continue") return null;
-  const guidance = settings.returnGuidance?.trim();
+  if (!agentContinuesAfterEnd(settings)) return null;
+  const guidance = settings?.returnGuidance?.trim();
   return [
     "# Человек вернулся после конца разговора",
     "",

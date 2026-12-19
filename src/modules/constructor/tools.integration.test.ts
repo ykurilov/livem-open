@@ -376,6 +376,16 @@ describe("человек вернулся после конца", () => {
     expect(draft).toMatchObject({ returnAfterProgram: "inbox", returnGuidance: "Спроси, что получилось" });
     expect(draft.flow.afterEnd).toBe("silent");
 
+    // «Продолжить, а через N дней — начать заново»: дни в обзоре, по умолчанию 14
+    expect(await editLeadMagnet(deps, lead.id, { changes: [{ op: "set_return", afterEnd: "continue_then_restart" }] })).toMatchObject({ ok: true });
+    expect((await getLeadMagnet(deps.db, lead.id))!.draft.flow.afterEnd).toBe("reply");
+    expect(((await viewLeadMagnet(deps, lead.id, { sections: ["overview"] })) as { overview: Record<string, unknown> }).overview).toMatchObject({
+      returnAfterEnd: { afterEnd: "continue_then_restart", restartAfterDays: 14 },
+    });
+    expect(await editLeadMagnet(deps, lead.id, { changes: [{ op: "set_return", restartAfterDays: 30 }] })).toMatchObject({ ok: true });
+    expect((await getLeadMagnet(deps.db, lead.id))!.draft).toMatchObject({ returnAfterProgram: "continue_then_restart", returnRestartAfterDays: 30 });
+    expect(await editLeadMagnet(deps, lead.id, { changes: [{ op: "set_return", afterEnd: "inbox" }] })).toMatchObject({ ok: true });
+
     const tooLong = await editLeadMagnet(deps, lead.id, { changes: [{ op: "set_return", guidance: "а".repeat(1501) }] });
     expect(tooLong).toMatchObject({ ok: false });
     if (!tooLong.ok) expect(tooLong.error).toMatch(/вернувшихся/);

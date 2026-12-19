@@ -64,6 +64,17 @@ describe("заметки о ручной правке", () => {
     ]);
   });
 
+  it("«Продолжить, а через N дней — начать заново»: в заметке число дней, смена числа — тоже заметка", () => {
+    const from = { ...before, returnAfterProgram: "continue" as const };
+    const days = { ...from, returnAfterProgram: "continue_then_restart" as const };
+    expect(describeManualEdits(from, days, new Map())).toEqual([
+      "Если человек вернулся после конца: было «Агент продолжит разговор» → стало «Продолжить, а через 14 дней — начать заново»",
+    ]);
+    expect(describeManualEdits(days, { ...days, returnRestartAfterDays: 3 }, new Map())).toEqual([
+      "Если человек вернулся после конца: было «Продолжить, а через 14 дней — начать заново» → стало «Продолжить, а через 3 дня — начать заново»",
+    ]);
+  });
+
   it("основная инструкция — это «Общее» сценария", () => {
     const after = withFlow(before, { ...before.flow, common: "Ты помощник Анны." });
     expect(describeManualEdits(withFlow(before, { ...before.flow, common: "Ты консультант." }), after, new Map())).toEqual([

@@ -20,7 +20,9 @@ import {
   afterEndFor,
   getLeadMagnet,
   InvalidLeadMagnetSettingsError,
+  DEFAULT_RETURN_RESTART_AFTER_DAYS,
   RETURN_AFTER_PROGRAM_MODES,
+  RETURN_RESTART_AFTER_DAYS_MAX,
   LeadMagnetNotFoundError,
   lockLeadMagnet,
   saveDraft,
@@ -204,8 +206,17 @@ const change = z.union([
       afterEnd: z
         .enum(RETURN_AFTER_PROGRAM_MODES)
         .optional()
-        .describe("continue — агент продолжит разговор, inbox — передать эксперту во «Входящие», restart — начать заново. Не передано — без изменений"),
-      guidance: z.string().optional().describe("«Как вести вернувшихся» словами эксперта, только для continue; пустая строка — общее правило. Не передано — без изменений"),
+        .describe(
+          "continue — агент продолжит разговор, inbox — передать эксперту во «Входящие», restart — начать заново, continue_then_restart — продолжить, а через restartAfterDays дней с конца — начать заново. Не передано — без изменений",
+        ),
+      restartAfterDays: z
+        .number()
+        .int()
+        .min(1)
+        .max(RETURN_RESTART_AFTER_DAYS_MAX)
+        .optional()
+        .describe(`Для continue_then_restart: через сколько дней с конца программы лидмагнит начинается заново; по умолчанию ${DEFAULT_RETURN_RESTART_AFTER_DAYS}. Не передано — без изменений`),
+      guidance: z.string().optional().describe("«Как вести вернувшихся» словами эксперта, для continue и continue_then_restart; пустая строка — общее правило. Не передано — без изменений"),
       remindDays: z
         .number()
         .int()
@@ -430,6 +441,7 @@ async function applyChange(tx: DatabaseExecutor, settings: LeadMagnetSettings, i
       return {
         ...settings,
         returnAfterProgram: afterEnd,
+        ...(item.restartAfterDays !== undefined && { returnRestartAfterDays: item.restartAfterDays }),
         returnGuidance: item.guidance ?? settings.returnGuidance ?? "",
         flow: { ...withChangedSilence(flow, item), afterEnd: afterEndFor(afterEnd) },
       };
@@ -642,7 +654,12 @@ export async function viewLeadMagnet(
           textLink: draft.textLink ?? null,
           messengerHandoff: draft.messengerHandoff ?? null,
           callBooking: draft.callBooking ?? null,
-          returnAfterEnd: { afterEnd: draft.returnAfterProgram, guidance: draft.returnGuidance ?? "", ...silenceOf(draft.flow) },
+          returnAfterEnd: {
+            afterEnd: draft.returnAfterProgram,
+            ...(draft.returnAfterProgram === "continue_then_restart" && { restartAfterDays: draft.returnRestartAfterDays ?? DEFAULT_RETURN_RESTART_AFTER_DAYS }),
+            guidance: draft.returnGuidance ?? "",
+            ...silenceOf(draft.flow),
+          },
           unfilled: unfilledSettings(draft),
         };
         break;

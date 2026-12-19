@@ -3,6 +3,7 @@ import {
   InvalidLeadMagnetSettingsError,
   newLeadMagnetSettings,
   newProgramSettings,
+  returnModeAt,
   validateLeadMagnetSettings,
   type LeadMagnetSettings,
 } from "./settings";
@@ -48,6 +49,49 @@ describe("проверка настроек лидмагнита", () => {
       expect(validateLeadMagnetSettings({ ...settings, returnAfterProgram: mode }).flow.afterEnd).toBe("silent");
     const silent = { ...settings, flow: { ...settings.flow, afterEnd: "silent" as const } };
     expect(validateLeadMagnetSettings(silent).flow.afterEnd).toBe("reply");
+  });
+
+  it("«Продолжить, а через N дней — начать заново»: дней по умолчанию 14, целое от 1 до 365; сценарий после конца отвечает", () => {
+    const settings = { ...newLeadMagnetSettings("Разбор"), returnAfterProgram: "continue_then_restart" as const };
+    const checked = validateLeadMagnetSettings(settings);
+    expect(checked.returnAfterProgram).toBe("continue_then_restart");
+    expect(checked.returnRestartAfterDays ?? 14).toBe(14);
+    expect(checked.flow.afterEnd).toBe("reply");
+    expect(validateLeadMagnetSettings({ ...settings, returnRestartAfterDays: 30 }).returnRestartAfterDays).toBe(30);
+    for (const days of [0, 366, 1.5]) expect(() => validateLeadMagnetSettings({ ...settings, returnRestartAfterDays: days })).toThrow(/дней/i);
+    // Новый лидмагнит — как раньше
+    expect(newLeadMagnetSettings("Разбор").returnAfterProgram).toBe("continue");
+  });
+
+  describe("что делать с вернувшимся по прошествии времени (returnModeAt)", () => {
+    const DAY = 24 * 60 * 60_000;
+    const endedAt = new Date("2026-12-01T10:00:00Z");
+    const later = (ms: number) => new Date(endedAt.getTime() + ms);
+    const days = (returnAfterProgram: LeadMagnetSettings["returnAfterProgram"], extra: Partial<LeadMagnetSettings> = {}) => ({ returnAfterProgram, ...extra });
+
+    it("с конца программы меньше 14 дней — продолжение, 14 и больше — заново", () => {
+      const settings = days("continue_then_restart");
+      expect(returnModeAt(settings, endedAt, later(13 * DAY))).toBe("continue");
+      expect(returnModeAt(settings, endedAt, later(14 * DAY - 1))).toBe("continue");
+      expect(returnModeAt(settings, endedAt, later(14 * DAY))).toBe("restart");
+      expect(returnModeAt(settings, endedAt, later(40 * DAY))).toBe("restart");
+    });
+
+    it("свой порог эксперта; конца ещё не было — продолжение", () => {
+      const settings = days("continue_then_restart", { returnRestartAfterDays: 3 });
+      expect(returnModeAt(settings, endedAt, later(2 * DAY))).toBe("continue");
+      expect(returnModeAt(settings, endedAt, later(3 * DAY))).toBe("restart");
+      expect(returnModeAt(settings, null, later(3 * DAY))).toBe("continue");
+    });
+
+    it("прежние режимы от времени не зависят; настройки без поля — «Входящие»", () => {
+      for (const mode of ["continue", "inbox", "restart"] as const) {
+        expect(returnModeAt(days(mode), endedAt, later(DAY))).toBe(mode);
+        expect(returnModeAt(days(mode), endedAt, later(400 * DAY))).toBe(mode);
+      }
+      expect(returnModeAt({}, endedAt, later(DAY))).toBe("inbox");
+      expect(returnModeAt(null, endedAt, later(DAY))).toBe("inbox");
+    });
   });
 
   it("«Как вести вернувшихся» — пусто по умолчанию и у записанных до поля; длинное не проходит", () => {

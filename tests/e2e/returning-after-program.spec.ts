@@ -82,4 +82,18 @@ test("эксперт задаёт свой автоответ бота и выб
   await hideDevIndicator(page);
   await choice.scrollIntoViewIfNeeded();
   await page.screenshot({ path: `${SHOTS}/returning-lead-magnet-setting.png`, animations: "disabled" });
+
+  // «Продолжить, а через N дней — начать заново»: поле дней, по умолчанию 14
+  await choice.selectOption({ label: "Продолжить, а через N дней — начать заново" });
+  const days = page.getByRole("spinbutton", { name: "Начать заново через, дней" });
+  await expect(days).toHaveValue("14");
+  await expect(page.getByLabel("Как вести вернувшихся")).toBeVisible();
+  await days.fill("21");
+  await page.getByRole("button", { name: "Сохранить" }).click();
+  await expect.poll(async () => {
+    const draft = (await getLeadMagnet(db, lead.id))?.draft;
+    return [draft?.returnAfterProgram, draft?.returnRestartAfterDays, draft?.flow.afterEnd];
+  }, { timeout: 30_000 }).toEqual(["continue_then_restart", 21, "reply"]);
+  await days.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: `${SHOTS}/returning-lead-magnet-days.png`, animations: "disabled" });
 });

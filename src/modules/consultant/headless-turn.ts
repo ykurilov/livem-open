@@ -19,6 +19,7 @@ import type { Attachments } from "@ykurilov/agent-chat-attachments";
 import type { FlowPort } from "@ykurilov/agent-chat-flows";
 import { eq } from "drizzle-orm";
 import type { ClientImage } from "../conversations/client-images";
+import { passageSettingsNow } from "../conversations/program-return";
 import { passages } from "../conversations/schema";
 import { createFlowLog } from "../flows/flow-log";
 import { cacheMissLog } from "./cache-miss-log";
@@ -132,7 +133,10 @@ export class ConsultantTurnFailedError extends Error {
 }
 
 export interface HeadlessTurn {
-  /** Снимок лидмагнита: у каждого снимка свой сервис с неизменной инструкцией (кэш модели). */
+  /**
+   * Снимок лидмагнита: у каждого снимка свой сервис с неизменной инструкцией (кэш модели). После конца программы — ключ
+   * снимка с режимом возврата опубликованной версии (`passageSettingsNow`).
+   */
   snapshotId: string;
   settings: LeadMagnetSettings;
   /** Владелец чата — человек (`people.id`). */
@@ -354,11 +358,16 @@ export function createHeadlessConsultant(options: HeadlessConsultantOptions): He
 
   /** Служба разговора по его чату: прохождение — на своём снимке, тестовый разговор — на черновике. */
   async function serviceOfChat(chatId: string): Promise<ChatService> {
-    const [passage] = await options.db.select({ snapshotId: passages.snapshotId }).from(passages).where(eq(passages.chatId, chatId));
+    const [passage] = await options.db
+      .select({ snapshotId: passages.snapshotId, leadMagnetId: passages.leadMagnetId, status: passages.status })
+      .from(passages)
+      .where(eq(passages.chatId, chatId));
     if (passage) {
       const snapshot = await getVersion(options.db, passage.snapshotId);
       if (!snapshot) throw new Error(`Снимок ${passage.snapshotId} не найден`);
-      return serviceFor(await liveConsultantVersion(options.db, passage.snapshotId, snapshot.settings));
+      // Закончившему программу режим возврата — из опубликованной версии: передача эксперту и её правило — по нему
+      const now = await passageSettingsNow(options.db, passage, snapshot.settings);
+      return serviceFor(await liveConsultantVersion(options.db, now.key, now.settings));
     }
     const preview = await readPreviewConversation(options.db, chatId);
     const lead = preview && (await getLeadMagnet(options.db, preview.leadMagnetId));

@@ -19,8 +19,8 @@ import { queueSenlerSubscribe, recordSenlerError, SenlerError, senlerConnections
 import { buildMenu, chooseNoCodeReply, codeFromMenuPayload, findPublishedTarget, isPublishedOnBot, menuOffersSwitch, type StartTarget } from "./no-code";
 import { endActivePassages, type PassageEndStatus } from "./passage-end";
 import { loadWithoutCodeHistory, REOPEN_WINDOW_MS, whoWritesWithoutCode } from "./returning";
-import { returnGoesToInbox } from "./program-return";
-import { continuableOfLeadMagnet, markReturnedAfterEnd, snapshotContinues } from "./after-end";
+import { programEnded, returnActionOf } from "./program-return";
+import { continuableOfLeadMagnet, markReturnedAfterEnd } from "./after-end";
 import { noteReturnAfterPause } from "./passage-returns";
 import { chatOwnerOf, inboundMessages, passages, type InboundRoute } from "./schema";
 import { findHandoffByCode, takeMessengerHandoff, type HandoffTake } from "../messenger-handoff/handoff";
@@ -335,7 +335,9 @@ async function decide(
     if (active?.leadMagnetId === target.leadMagnetId) return { route: "ignored", repeatLastMessage: true };
     // Разговор этого лидмагнита закончился согласием или сроком, а лидмагнит велит продолжать («Агент продолжит
     // разговор» и у снимка разговора, и у опубликованного): тот же чат, агент отвечает с учётом прошлого
-    const resumable = (await targetContinues(tx, target)) ? await continuableOfLeadMagnet(tx, person, target.leadMagnetId) : null;
+    // «Продолжить, а через N дней — начать заново» — по давности конца программы: продолжение или новый старт
+    const action = await returnActionOf(tx, person, target, now);
+    const resumable = action === "continue" ? await continuableOfLeadMagnet(tx, person, target.leadMagnetId) : null;
     if (resumable) {
       if (active) {
         await endPassage(tx, active, "not_completed", now);
@@ -346,7 +348,7 @@ async function decide(
     }
     // Программа этого лидмагнита у человека уже закончилась: по настройке лидмагнита сообщение уходит эксперту,
     // человеку — автоответ, как вернувшемуся без кода; или лидмагнит начинается заново — новым прохождением, как первый старт
-    if (await returnGoesToInbox(tx, person, target)) return { route: "inbox", autoreply: await autoreplyToday() };
+    if (action !== "restart" && (await programEnded(tx, person, target.leadMagnetId))) return { route: "inbox", autoreply: await autoreplyToday() };
     if (active) {
       await endPassage(tx, active, "not_completed", now);
       // Ссылка другого лидмагнита: старый разговор сценария закончен, касаний и сроков у него больше нет
@@ -385,6 +387,13 @@ async function decide(
   if (writer.kind === "continue" && !isStartCommand && !isButton) {
     await markReturnedAfterEnd(tx, writer.passageId, now, true);
     return { route: "passage", passageId: writer.passageId };
+  }
+  // «Продолжить, а через N дней — начать заново», и N дней с конца программы прошло: лидмагнит этого разговора заново,
+  // как по ссылке. Написал своё — первое сообщение, а следом ответ консультанта на его текст. Сняли с публикации или
+  // отвязали от бота — как у остальных, «Входящие»
+  if (writer.kind === "restart" && !isButton) {
+    const found = await handoffTarget(tx, writer.passageId);
+    if (found && (bot.channel === "web" || (await isPublishedOnBot(tx, bot.id, found.leadMagnetId)))) return start(found, !isStartCommand);
   }
   // Брошенный недавно разговор продолжается тем же чатом. Голый /start — не реплика разговора. Сценарий не открылся
   // (срок программы вышел и др.) — как у остальных, «Входящие»
@@ -438,12 +447,7 @@ async function addEntryParamsToPassage(tx: DatabaseExecutor, personId: string, p
     await tx.update(passages).set({ entryParams: merged }).where(eq(passages.id, passage.id));
 }
 
-/** Опубликованный снимок лидмагнита велит продолжать разговор с вернувшимся после конца. */
-async function targetContinues(tx: DatabaseExecutor, target: { snapshotId: string }): Promise<boolean> {
-  return snapshotContinues((await getVersion(tx, target.snapshotId))?.settings);
-}
-
-/** Лидмагнит разговора, из которого показан переход, с источником этого разговора. Снят с публикации — `null`. */
+/** Лидмагнит разговора (переход, новое начало после конца) с источником этого разговора. Снят с публикации — `null`. */
 async function handoffTarget(tx: DatabaseExecutor, passageId: string): Promise<PayloadStartTarget | null> {
   const [passage] = await tx
     .select({ leadMagnetId: passages.leadMagnetId, entryLinkId: passages.entryLinkId, entryParams: passages.entryParams })

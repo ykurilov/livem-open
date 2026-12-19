@@ -1,6 +1,6 @@
 import { FlowTestClockError } from "@ykurilov/agent-chat-flows";
 import type { FlowRunView } from "@ykurilov/agent-chat-flows";
-import { findLeadMagnetByPreviewChat, getLeadMagnet, type LeadMagnet } from "../lead-magnets";
+import { agentContinuesAfterEnd, findLeadMagnetByPreviewChat, getLeadMagnet, type LeadMagnet } from "../lead-magnets";
 import type { Database } from "../platform/db";
 import { isUuid } from "../platform/uuid";
 import { isValidTimeZone } from "../program/calendar";
@@ -108,7 +108,7 @@ export function createFlowTestRoutes(options: FlowTestRoutesOptions): FlowTestRo
       .catch((error: unknown) => console.error(`Тестовый чат ${state.chatId} не переведён на черновик:`, error instanceof Error ? error.message : error));
     const run = await flow.readRun(ownerId, state.chatId);
     const ended = Boolean(state.finishedAt) || run?.endedAt !== undefined;
-    if (ended && !(afterEnd && lead.draft.returnAfterProgram === "continue"))
+    if (ended && !(afterEnd && agentContinuesAfterEnd(lead.draft)))
       throw new PreviewRefusal("Тестовый разговор завершён: начните проверку заново");
     return { ownerId, chatId: state.chatId, run };
   }

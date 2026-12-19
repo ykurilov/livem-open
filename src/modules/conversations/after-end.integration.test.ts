@@ -16,7 +16,8 @@ import { startCallNoticeConnect } from "../booking/notices";
 import { outboundMessages } from "../channels/schema";
 import { FINISHED_BEFORE } from "../consultant/tools";
 import { listUnansweredThreads } from "../inbox/inbox";
-import { leadMagnetReport, newProgramSettings, type LeadMagnetSettings } from "../lead-magnets";
+import { getLeadMagnet, leadMagnetReport, newProgramSettings, saveDraft, type LeadMagnetSettings } from "../lead-magnets";
+import { publishLeadMagnet, unpublishLeadMagnet } from "../lead-magnets/publish";
 import { updateSettings } from "../platform/settings";
 import { AUTOREPLY_TEXT } from "./router";
 import { passages } from "./schema";
@@ -259,6 +260,157 @@ describe("«Передать мне во „Входящие“» — как р�
 
     await start(lead.code);
     expect((await kit.passagesOf(person)).map((row) => row.status)).toEqual(["completed", "active"]);
+  });
+});
+
+describe("«Продолжить, а через N дней — начать заново»", () => {
+  const daysSettings = (extra: Partial<LeadMagnetSettings> = {}) => continueSettings({ returnAfterProgram: "continue_then_restart", ...extra });
+  const atDaysAfter = (endedAt: Date | null, days: number) => kit.clock.set(new Date(endedAt!.getTime() + days * DAY));
+
+  it("по ссылке через 13 дней после конца — тот же разговор, агент продолжает", async () => {
+    const { lead, ended } = await finishAgreed(daysSettings());
+    atDaysAfter(ended.endedAt, 13);
+    const sent = kit.textsTo(person).length;
+
+    await start(lead.code);
+
+    expect(await kit.passagesOf(person)).toEqual([expect.objectContaining({ id: ended.id, status: "completed" })]);
+    expect(await lastInbound()).toMatchObject({ route: "passage", passageId: ended.id, startedPassage: false });
+    expect(kit.textsTo(person).slice(sent)).toEqual([DEFAULT_CONSULTANT_REPLY]);
+  });
+
+  it("по ссылке через 14 дней — лидмагнит заново: новое прохождение и первое сообщение, без автоответа", async () => {
+    const { lead, ended } = await finishAgreed(daysSettings());
+    atDaysAfter(ended.endedAt, 14);
+    const sent = kit.textsTo(person).length;
+
+    await start(lead.code);
+
+    const rows = await kit.passagesOf(person);
+    expect(rows.map((row) => row.status)).toEqual(["completed", "active"]);
+    expect(rows[1]!.chatId).not.toBe(ended.chatId);
+    expect(await lastInbound()).toMatchObject({ route: "passage", passageId: rows[1]!.id, startedPassage: true, autoreply: false });
+    const texts = kit.textsTo(person).slice(sent);
+    expect(texts[0]).toContain(BASE_SETTINGS.firstMessage!);
+    expect(texts).not.toContain(AUTOREPLY_TEXT);
+  });
+
+  it("программа: через 14 дней после срока — заново с первого дня; блокировка через 14 дней — тоже заново", async () => {
+    for (const status of ["term_ended", "blocked"] as const) {
+      person = `user-${randomUUID().slice(0, 8)}`;
+      const lead = await kit.publish(daysSettings({ program: newProgramSettings(3) }));
+      await start(lead.code);
+      const [passage] = await kit.passagesOf(person);
+      await database.db.update(passages).set({ status, endedAt: kit.clock.now(), nextReminderAt: null }).where(eq(passages.id, passage!.id));
+      atDaysAfter(kit.clock.now(), 14);
+
+      await start(lead.code);
+
+      expect((await kit.passagesOf(person)).map((row) => row.status)).toEqual([status, "active"]);
+    }
+  });
+
+  it("без кода: через 13 дней — агент продолжает, через 14 — лидмагнит заново, как по ссылке, без автоответа", async () => {
+    const { ended } = await finishAgreed(daysSettings());
+    atDaysAfter(ended.endedAt, 13);
+    const sent = kit.textsTo(person).length;
+    await say("У меня ещё вопрос");
+    expect(await lastInbound()).toMatchObject({ route: "passage", passageId: ended.id });
+    expect(kit.textsTo(person).slice(sent)).toEqual([DEFAULT_CONSULTANT_REPLY]);
+
+    // Дни — от конца программы, а не от последнего разговора после него
+    atDaysAfter(ended.endedAt, 14);
+    const before = kit.textsTo(person).length;
+    await say("И ещё один");
+    const rows = await kit.passagesOf(person);
+    expect(rows.map((row) => row.status)).toEqual(["completed", "active"]);
+    expect(rows[1]!.leadMagnetId).toBe(ended.leadMagnetId);
+    expect(await lastInbound()).toMatchObject({ route: "passage", passageId: rows[1]!.id, startedPassage: true, autoreply: false });
+    const texts = kit.textsTo(person).slice(before);
+    expect(texts[0]).toContain(BASE_SETTINGS.firstMessage!);
+    expect(texts).not.toContain(AUTOREPLY_TEXT);
+  });
+
+  /** Эксперт сменил режим возврата и опубликовал: закончившие раньше прошли по снимку со старым режимом. */
+  async function republish(leadMagnetId: string, extra: Partial<LeadMagnetSettings>) {
+    const lead = await getLeadMagnet(database.db, leadMagnetId);
+    await saveDraft(database.db, leadMagnetId, { ...lead!.draft, ...extra }, "manual");
+    await publishLeadMagnet(database.db, leadMagnetId);
+  }
+
+  it("закончил на снимке с «Входящими», опубликован новый режим: без ссылки через 13 дней — продолжение", async () => {
+    const { lead, ended } = await finishAgreed({ ...BASE_SETTINGS, returnAfterProgram: "inbox" });
+    await republish(lead.leadMagnetId, { returnAfterProgram: "continue_then_restart", returnGuidance: GUIDANCE });
+    atDaysAfter(ended.endedAt, 13);
+    const sent = kit.textsTo(person).length;
+    const calls = kit.consultantCalls().length;
+
+    await say("У меня ещё вопрос");
+
+    expect(await lastInbound()).toMatchObject({ route: "passage", passageId: ended.id });
+    expect(kit.textsTo(person).slice(sent)).toEqual([DEFAULT_CONSULTANT_REPLY]);
+    // Правило «после конца», указание эксперта и передача вопроса — по опубликованной версии
+    const [call] = kit.consultantCalls().slice(calls);
+    expect(call!.system).toContain(GUIDANCE);
+    expect(call!.system).not.toContain("Программа разговора закончилась");
+    expect(call!.toolNames).toContain("hand_to_expert");
+  });
+
+  it("закончил на снимке с «Входящими», опубликован новый режим: без ссылки через 14 дней — лидмагнит заново", async () => {
+    const { lead, ended } = await finishAgreed({ ...BASE_SETTINGS, returnAfterProgram: "inbox" });
+    await republish(lead.leadMagnetId, { returnAfterProgram: "continue_then_restart" });
+    atDaysAfter(ended.endedAt, 14);
+    const before = kit.textsTo(person).length;
+    await say("И ещё один");
+    const rows = await kit.passagesOf(person);
+    expect(rows.map((row) => row.status)).toEqual(["completed", "active"]);
+    expect(await lastInbound()).toMatchObject({ route: "passage", passageId: rows[1]!.id, startedPassage: true, autoreply: false });
+    const texts = kit.textsTo(person).slice(before);
+    expect(texts[0]).toContain(BASE_SETTINGS.firstMessage!);
+    expect(texts).not.toContain(AUTOREPLY_TEXT);
+  });
+
+  it("закончил на снимке с «Входящими», опубликован новый режим: по ссылке через 13 дней — тоже продолжение", async () => {
+    const { lead, ended } = await finishAgreed({ ...BASE_SETTINGS, returnAfterProgram: "inbox" });
+    await republish(lead.leadMagnetId, { returnAfterProgram: "continue_then_restart" });
+    atDaysAfter(ended.endedAt, 13);
+    const sent = kit.textsTo(person).length;
+
+    await start(lead.code);
+
+    expect(await kit.passagesOf(person)).toEqual([expect.objectContaining({ id: ended.id, status: "completed" })]);
+    expect(await lastInbound()).toMatchObject({ route: "passage", passageId: ended.id, startedPassage: false });
+    expect(kit.textsTo(person).slice(sent)).toEqual([DEFAULT_CONSULTANT_REPLY]);
+  });
+
+  it("лидмагнит сняли с публикации — режим из снимка прохождения: «Входящие» с автоответом", async () => {
+    const { lead, ended } = await finishAgreed({ ...BASE_SETTINGS, returnAfterProgram: "inbox" });
+    await republish(lead.leadMagnetId, { returnAfterProgram: "continue_then_restart" });
+    await unpublishLeadMagnet(database.db, lead.leadMagnetId);
+    atDaysAfter(ended.endedAt, 14);
+    const sent = kit.textsTo(person).length;
+
+    await say("Есть вопрос");
+
+    expect(await lastInbound()).toMatchObject({ route: "inbox", autoreply: true });
+    expect(kit.textsTo(person).slice(sent)).toEqual([AUTOREPLY_TEXT]);
+  });
+
+  it("свой порог эксперта, отсчёт — от последнего конца: начатый заново и законченный разговор продолжается", async () => {
+    const { lead, ended } = await finishAgreed(daysSettings({ returnRestartAfterDays: 3 }));
+    atDaysAfter(ended.endedAt, 3);
+    await start(lead.code);
+    const [, restarted] = await kit.passagesOf(person);
+    expect(restarted).toMatchObject({ status: "active" });
+    await say("Рассказываю снова");
+    await say("Я готов");
+    const [, second] = await kit.passagesOf(person);
+    expect(second).toMatchObject({ id: restarted!.id, status: "completed" });
+
+    atDaysAfter(second!.endedAt, 2);
+    await start(lead.code);
+    expect((await kit.passagesOf(person)).map((row) => row.status)).toEqual(["completed", "completed"]);
+    expect(await lastInbound()).toMatchObject({ route: "passage", passageId: second!.id });
   });
 });
 

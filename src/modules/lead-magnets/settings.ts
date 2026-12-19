@@ -19,10 +19,18 @@ export const PROGRAM_DAY_STARTS_AT = "05:00";
 export const SIDE_TASK_TEXT_MAX_LENGTH = 300;
 export const SIDE_TASKS_MAX_COUNT = 10;
 
-/** Что делать с человеком, который вернулся по ссылке лидмагнита после конца его программы. */
-export const RETURN_AFTER_PROGRAM_MODES = ["continue", "inbox", "restart"] as const;
+/**
+ * Что делать с человеком, который вернулся по ссылке лидмагнита после конца его программы. `continue_then_restart` —
+ * меньше `returnRestartAfterDays` дней с конца — как `continue`, дальше — как `restart`.
+ */
+export const RETURN_AFTER_PROGRAM_MODES = ["continue", "inbox", "restart", "continue_then_restart"] as const;
 export const RETURN_GUIDANCE_MAX_LENGTH = 1500;
 export type ReturnAfterProgramMode = (typeof RETURN_AFTER_PROGRAM_MODES)[number];
+/** Что делается с вернувшимся сейчас: режим `continue_then_restart` уже разрешён по давности конца. */
+export type ReturnAction = Exclude<ReturnAfterProgramMode, "continue_then_restart">;
+export const DEFAULT_RETURN_RESTART_AFTER_DAYS = 14;
+export const RETURN_RESTART_AFTER_DAYS_MAX = 365;
+const DAY_MS = 24 * 60 * 60_000;
 
 export const stageSchema = z.object({
   id: z.string().min(1),
@@ -132,6 +140,13 @@ export const leadMagnetSettingsSchema = z.object({
    * с автоответом (как было до поля), `restart` — лидмагнит начинается заново.
    */
   returnAfterProgram: z.enum(RETURN_AFTER_PROGRAM_MODES).default("inbox"),
+  /** Для `continue_then_restart`: через сколько дней с конца программы лидмагнит начинается заново. Нет — 14. */
+  returnRestartAfterDays: z
+    .number()
+    .int("Дней до нового начала — целое число")
+    .min(1, "Дней до нового начала — хотя бы 1")
+    .max(RETURN_RESTART_AFTER_DAYS_MAX, `Дней до нового начала — не больше ${RETURN_RESTART_AFTER_DAYS_MAX}`)
+    .optional(),
   /** «Как вести вернувшихся»: указание агенту для разговора после конца; пусто — общее правило. */
   returnGuidance: z
     .string()
@@ -246,7 +261,42 @@ export function newLeadMagnetSettings(name: string, cardDescription = ""): LeadM
 
 /** После конца разговора сценарий отвечает, только когда агент продолжает разговор; иначе молчит. */
 export function afterEndFor(mode: ReturnAfterProgramMode): AgentFlow["afterEnd"] {
-  return mode === "continue" ? "reply" : "silent";
+  return agentContinuesAfterEnd({ returnAfterProgram: mode }) ? "reply" : "silent";
+}
+
+type ReturnSettings = Partial<Pick<LeadMagnetSettings, "returnAfterProgram" | "returnRestartAfterDays">>;
+
+/**
+ * Агент может продолжить разговор с вернувшимся после конца: «Агент продолжит разговор» или «Продолжить, а через N дней —
+ * начать заново» (пока не прошло N дней). Правила «после конца», передача эксперту, ответ сценария — у обоих.
+ */
+export function agentContinuesAfterEnd(settings: { returnAfterProgram?: string } | null | undefined): boolean {
+  return settings?.returnAfterProgram === "continue" || settings?.returnAfterProgram === "continue_then_restart";
+}
+
+/**
+ * Что делать с вернувшимся в момент `now`, если его программа (разговор) этого лидмагнита закончилась в `endedAt`.
+ * `continue_then_restart`: меньше N дней с конца — продолжение, N и больше — заново; конца не было — продолжение.
+ * Настройки, записанные до поля, — «Входящие».
+ */
+export function returnModeAt(settings: ReturnSettings | null | undefined, endedAt: Date | null, now: Date): ReturnAction {
+  const mode = settings?.returnAfterProgram ?? "inbox";
+  if (mode !== "continue_then_restart") return mode;
+  const restartsAt = returnRestartsAt(settings, endedAt);
+  return restartsAt && now >= restartsAt ? "restart" : "continue";
+}
+
+/** «14 дней», «1 день», «3 дня». */
+export function daysText(days: number): string {
+  const last = days % 10;
+  const word = days % 100 >= 11 && days % 100 <= 14 ? "дней" : last === 1 ? "день" : last >= 2 && last <= 4 ? "дня" : "дней";
+  return `${days} ${word}`;
+}
+
+/** «Продолжить, а через N дней — начать заново»: с какого момента лидмагнит начинается заново. Другой режим или конца не было — `null`. */
+export function returnRestartsAt(settings: ReturnSettings | null | undefined, endedAt: Date | null): Date | null {
+  if (settings?.returnAfterProgram !== "continue_then_restart" || !endedAt) return null;
+  return new Date(endedAt.getTime() + (settings.returnRestartAfterDays ?? DEFAULT_RETURN_RESTART_AFTER_DAYS) * DAY_MS);
 }
 
 export class InvalidLeadMagnetSettingsError extends Error {
